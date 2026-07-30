@@ -225,7 +225,7 @@ func TestConn_Metrics(t *testing.T) {
 	}, commands)
 }
 
-func TestConn_MetricsCacheDisabled(t *testing.T) {
+func TestConn_NoopCacheDoesNotEmitMetrics(t *testing.T) {
 	recorder := &metricsRecorder{}
 	drv := newMetricsDriver(t, recorder, 0)
 
@@ -236,7 +236,7 @@ func TestConn_MetricsCacheDisabled(t *testing.T) {
 	require.NoError(t, conn.Close())
 
 	_, cache := recorder.snapshot()
-	assert.Equal(t, []metrics.CacheResult{metrics.CacheDisabled}, cache)
+	assert.Empty(t, cache)
 }
 
 func TestConn_PrepareMultipleStatements(t *testing.T) {
