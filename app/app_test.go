@@ -383,7 +383,7 @@ func TestHandover_GracefulShutdown(t *testing.T) {
 		dir := t.TempDir()
 
 		addr := fmt.Sprintf("127.0.0.1:900%d", i+1)
-		log := func(l client.LogLevel, format string, a ...interface{}) {
+		log := func(l client.LogLevel, format string, a ...any) {
 			format = fmt.Sprintf("%s - %d: %s: %s", time.Now().Format("15:04:01.000"), i, l.String(), format)
 			t.Logf(format, a...)
 		}
@@ -1139,7 +1139,7 @@ func newAppWithDir(t *testing.T, dir string, options ...app.Option) *testApp {
 	appIndex++
 
 	index := appIndex
-	log := func(l client.LogLevel, format string, a ...interface{}) {
+	log := func(l client.LogLevel, format string, a ...any) {
 		format = fmt.Sprintf("%s - %d: %s: %s", time.Now().Format("15:04:01.000"), index, l.String(), format)
 		t.Logf(format, a...)
 	}
@@ -1165,7 +1165,7 @@ func newAppWithNoTLS(t *testing.T, options ...app.Option) *testApp {
 	appIndex++
 
 	index := appIndex
-	log := func(l client.LogLevel, format string, a ...interface{}) {
+	log := func(l client.LogLevel, format string, a ...any) {
 		format = fmt.Sprintf("%s - %d: %s: %s", time.Now().Format("15:04:01.000"), index, l.String(), format)
 		t.Logf(format, a...)
 	}

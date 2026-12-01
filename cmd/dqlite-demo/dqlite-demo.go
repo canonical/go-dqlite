@@ -42,7 +42,7 @@ Complete documentation is available at https://github.com/canonical/go-dqlite`,
 			if err := os.MkdirAll(dir, 0755); err != nil {
 				return errors.Wrapf(err, "can't create %s", dir)
 			}
-			logFunc := func(l client.LogLevel, format string, a ...interface{}) {
+			logFunc := func(l client.LogLevel, format string, a ...any) {
 				if !verbose {
 					return
 				}
