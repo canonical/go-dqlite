@@ -8,6 +8,10 @@ PKGDIR=debian/tmp
 export LIBRAFT_TRACE=1
 export LIBDQLITE_TRACE=1
 
+ifneq ($(wildcard /usr/lib/go-1.23/bin/go),)
+export PATH := /usr/lib/go-1.23/bin:$(PATH)
+endif
+
 %:
 	dh $@ --buildsystem=golang --with=golang
 
