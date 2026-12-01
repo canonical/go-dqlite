@@ -18,9 +18,8 @@ import (
 	"context"
 	"database/sql/driver"
 	"io"
-	"io/ioutil"
-	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -33,8 +32,7 @@ import (
 )
 
 func TestDriver_Open(t *testing.T) {
-	driver, cleanup := newDriver(t)
-	defer cleanup()
+	driver := newDriver(t)
 
 	conn, err := driver.Open("test.db")
 	require.NoError(t, err)
@@ -43,8 +41,7 @@ func TestDriver_Open(t *testing.T) {
 }
 
 func TestDriver_Prepare(t *testing.T) {
-	driver, cleanup := newDriver(t)
-	defer cleanup()
+	driver := newDriver(t)
 
 	conn, err := driver.Open("test.db")
 	require.NoError(t, err)
@@ -58,8 +55,7 @@ func TestDriver_Prepare(t *testing.T) {
 }
 
 func TestConn_Exec(t *testing.T) {
-	drv, cleanup := newDriver(t)
-	defer cleanup()
+	drv := newDriver(t)
 
 	conn, err := drv.Open("test.db")
 	require.NoError(t, err)
@@ -89,8 +85,7 @@ func TestConn_Exec(t *testing.T) {
 }
 
 func TestConn_Query(t *testing.T) {
-	drv, cleanup := newDriver(t)
-	defer cleanup()
+	drv := newDriver(t)
 
 	conn, err := drv.Open("test.db")
 	require.NoError(t, err)
@@ -115,8 +110,7 @@ func TestConn_Query(t *testing.T) {
 }
 
 func TestConn_QueryRow(t *testing.T) {
-	drv, cleanup := newDriver(t)
-	defer cleanup()
+	drv := newDriver(t)
 
 	conn, err := drv.Open("test.db")
 	require.NoError(t, err)
@@ -149,8 +143,7 @@ func TestConn_QueryRow(t *testing.T) {
 }
 
 func TestConn_InterruptQuery(t *testing.T) {
-	drv, cleanup := newDriver(t)
-	defer cleanup()
+	drv := newDriver(t)
 
 	conn, err := drv.Open("test.db")
 	require.NoError(t, err)
@@ -181,8 +174,7 @@ func TestConn_InterruptQuery(t *testing.T) {
 }
 
 func TestConn_QueryBlob(t *testing.T) {
-	drv, cleanup := newDriver(t)
-	defer cleanup()
+	drv := newDriver(t)
 
 	conn, err := drv.Open("test.db")
 	require.NoError(t, err)
@@ -217,8 +209,7 @@ func TestConn_QueryBlob(t *testing.T) {
 }
 
 func TestStmt_Exec(t *testing.T) {
-	drv, cleanup := newDriver(t)
-	defer cleanup()
+	drv := newDriver(t)
 
 	conn, err := drv.Open("test.db")
 	require.NoError(t, err)
@@ -260,8 +251,7 @@ func TestStmt_Exec(t *testing.T) {
 }
 
 func TestStmt_ExecManyParams(t *testing.T) {
-	drv, cleanup := newDriver(t)
-	defer cleanup()
+	drv := newDriver(t)
 
 	conn, err := drv.Open("test.db")
 	require.NoError(t, err)
@@ -292,8 +282,7 @@ func TestStmt_ExecManyParams(t *testing.T) {
 }
 
 func TestStmt_Query(t *testing.T) {
-	drv, cleanup := newDriver(t)
-	defer cleanup()
+	drv := newDriver(t)
 
 	conn, err := drv.Open("test.db")
 	require.NoError(t, err)
@@ -338,8 +327,7 @@ func TestStmt_Query(t *testing.T) {
 }
 
 func TestStmt_QueryManyParams(t *testing.T) {
-	drv, cleanup := newDriver(t)
-	defer cleanup()
+	drv := newDriver(t)
 
 	conn, err := drv.Open("test.db")
 	require.NoError(t, err)
@@ -370,8 +358,7 @@ func TestStmt_QueryManyParams(t *testing.T) {
 }
 
 func TestConn_QueryParams(t *testing.T) {
-	drv, cleanup := newDriver(t)
-	defer cleanup()
+	drv := newDriver(t)
 
 	conn, err := drv.Open("test.db")
 	require.NoError(t, err)
@@ -417,8 +404,7 @@ INSERT INTO test (n,t) VALUES (3,'b');
 }
 
 func TestConn_QueryManyParams(t *testing.T) {
-	drv, cleanup := newDriver(t)
-	defer cleanup()
+	drv := newDriver(t)
 
 	conn, err := drv.Open("test.db")
 	require.NoError(t, err)
@@ -443,8 +429,7 @@ func TestConn_QueryManyParams(t *testing.T) {
 }
 
 func TestConn_ExecManyParams(t *testing.T) {
-	drv, cleanup := newDriver(t)
-	defer cleanup()
+	drv := newDriver(t)
 
 	conn, err := drv.Open("test.db")
 	require.NoError(t, err)
@@ -470,8 +455,7 @@ func TestConn_ExecManyParams(t *testing.T) {
 
 func Test_ColumnTypesEmpty(t *testing.T) {
 	t.Skip("this currently fails if the result set is empty, is dqlite skipping the header if empty set?")
-	drv, cleanup := newDriver(t)
-	defer cleanup()
+	drv := newDriver(t)
 
 	conn, err := drv.Open("test.db")
 	require.NoError(t, err)
@@ -506,8 +490,7 @@ func Test_ColumnTypesEmpty(t *testing.T) {
 }
 
 func Test_ColumnTypesExists(t *testing.T) {
-	drv, cleanup := newDriver(t)
-	defer cleanup()
+	drv := newDriver(t)
 
 	conn, err := drv.Open("test.db")
 	require.NoError(t, err)
@@ -549,8 +532,7 @@ func Test_ColumnTypesExists(t *testing.T) {
 // ensure column types data is available
 // even after the last row of the query
 func Test_ColumnTypesEnd(t *testing.T) {
-	drv, cleanup := newDriver(t)
-	defer cleanup()
+	drv := newDriver(t)
 
 	conn, err := drv.Open("test.db")
 	require.NoError(t, err)
@@ -601,8 +583,7 @@ func Test_ColumnTypesEnd(t *testing.T) {
 }
 
 func Test_ZeroColumns(t *testing.T) {
-	drv, cleanup := newDriver(t)
-	defer cleanup()
+	drv := newDriver(t)
 
 	conn, err := drv.Open("test.db")
 	require.NoError(t, err)
@@ -617,9 +598,8 @@ func Test_ZeroColumns(t *testing.T) {
 }
 
 func Test_DescribeLastEntry(t *testing.T) {
-	dir, dirCleanup := newDir(t)
-	defer dirCleanup()
-	_, cleanup := newNode(t, dir)
+	dir := t.TempDir()
+	node := newNode(t, dir)
 	store := newStore(t, bindAddress)
 	log := logging.Test(t)
 	drv, err := dqlitedriver.New(store, dqlitedriver.WithLogFunc(log))
@@ -642,7 +622,7 @@ func Test_DescribeLastEntry(t *testing.T) {
 	require.NoError(t, stmt.Close())
 	assert.NoError(t, conn.Close())
 
-	cleanup()
+	require.NoError(t, node.Close())
 
 	info, err := dqlite.ReadLastEntryInfo(dir)
 	require.NoError(t, err)
@@ -651,8 +631,7 @@ func Test_DescribeLastEntry(t *testing.T) {
 }
 
 func Test_Dump(t *testing.T) {
-	drv, cleanup := newDriver(t)
-	defer cleanup()
+	drv := newDriver(t)
 
 	conn, err := drv.Open("test.db")
 	require.NoError(t, err)
@@ -689,11 +668,11 @@ func Test_Dump(t *testing.T) {
 
 const bindAddress = "@1"
 
-func newDriver(t *testing.T) (*dqlitedriver.Driver, func()) {
+func newDriver(t *testing.T) *dqlitedriver.Driver {
 	t.Helper()
 
-	dir, dirCleanup := newDir(t)
-	_, nodeCleanup := newNode(t, dir)
+	dir := t.TempDir()
+	newNode(t, dir)
 
 	store := newStore(t, bindAddress)
 
@@ -702,12 +681,7 @@ func newDriver(t *testing.T) (*dqlitedriver.Driver, func()) {
 	driver, err := dqlitedriver.New(store, dqlitedriver.WithLogFunc(log))
 	require.NoError(t, err)
 
-	cleanup := func() {
-		nodeCleanup()
-		dirCleanup()
-	}
-
-	return driver, cleanup
+	return driver
 }
 
 // Create a new in-memory server store populated with the given addresses.
@@ -721,7 +695,20 @@ func newStore(t *testing.T, address string) client.NodeStore {
 	return store
 }
 
-func newNode(t *testing.T, dir string) (*dqlite.Node, func()) {
+type testNode struct {
+	*dqlite.Node
+	closeOnce sync.Once
+}
+
+func (n *testNode) Close() error {
+	var err error
+	n.closeOnce.Do(func() {
+		err = n.Node.Close()
+	})
+	return err
+}
+
+func newNode(t *testing.T, dir string) *testNode {
 	t.Helper()
 
 	server, err := dqlite.New(uint64(1), bindAddress, dir, dqlite.WithBindAddress(bindAddress))
@@ -730,28 +717,10 @@ func newNode(t *testing.T, dir string) (*dqlite.Node, func()) {
 	err = server.Start()
 	require.NoError(t, err)
 
-	cleanup := func() {
-		require.NoError(t, server.Close())
-	}
+	node := &testNode{Node: server}
+	t.Cleanup(func() {
+		require.NoError(t, node.Close())
+	})
 
-	return server, cleanup
-}
-
-// Return a new temporary directory.
-func newDir(t *testing.T) (string, func()) {
-	t.Helper()
-
-	dir, err := ioutil.TempDir("", "dqlite-replication-test-")
-	assert.NoError(t, err)
-
-	cleanup := func() {
-		_, err := os.Stat(dir)
-		if err != nil {
-			assert.True(t, os.IsNotExist(err))
-		} else {
-			assert.NoError(t, os.RemoveAll(dir))
-		}
-	}
-
-	return dir, cleanup
+	return node
 }
