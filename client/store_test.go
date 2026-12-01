@@ -63,22 +63,22 @@ func TestDefaultNodeStore(t *testing.T) {
 }
 
 func TestConfigMultiThread(t *testing.T) {
-	cleanup := dummyDBSetup(t)
-	defer cleanup()
+	dummyDBSetup(t)
 
 	err := dqlite.ConfigMultiThread()
 	assert.EqualError(t, err, "SQLite is already initialized")
 }
 
-func dummyDBSetup(t *testing.T) func() {
+func dummyDBSetup(t *testing.T) {
+	t.Helper()
+
 	store := client.NewInmemNodeStore()
 	driver, err := driver.New(store)
 	require.NoError(t, err)
 	sql.Register("dummy", driver)
 	db, err := sql.Open("dummy", "test.db")
 	require.NoError(t, err)
-	cleanup := func() {
+	t.Cleanup(func() {
 		require.NoError(t, db.Close())
-	}
-	return cleanup
+	})
 }

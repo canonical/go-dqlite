@@ -3,7 +3,6 @@ package client_test
 import (
 	"context"
 	"fmt"
-	"os"
 	"testing"
 	"time"
 
@@ -14,8 +13,7 @@ import (
 )
 
 func TestClient_Leader(t *testing.T) {
-	node, cleanup := newNode(t)
-	defer cleanup()
+	node := newNode(t)
 
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
@@ -32,8 +30,7 @@ func TestClient_Leader(t *testing.T) {
 }
 
 func TestClient_Cluster(t *testing.T) {
-	node, cleanup := newNode(t)
-	defer cleanup()
+	node := newNode(t)
 
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
@@ -52,8 +49,7 @@ func TestClient_Cluster(t *testing.T) {
 }
 
 func TestClient_Transfer(t *testing.T) {
-	node1, cleanup := newNode(t)
-	defer cleanup()
+	node1 := newNode(t)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
@@ -62,8 +58,7 @@ func TestClient_Transfer(t *testing.T) {
 	require.NoError(t, err)
 	defer cli.Close()
 
-	node2, cleanup := addNode(t, cli, 2)
-	defer cleanup()
+	node2 := addNode(t, cli, 2)
 
 	err = cli.Assign(context.Background(), 2, client.Voter)
 	require.NoError(t, err)
@@ -86,8 +81,7 @@ func TestClient_Transfer(t *testing.T) {
 }
 
 func TestClient_Describe(t *testing.T) {
-	node, cleanup := newNode(t)
-	defer cleanup()
+	node := newNode(t)
 
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
@@ -111,9 +105,9 @@ func TestClient_Describe(t *testing.T) {
 	assert.Equal(t, uint64(123), metadata.Weight)
 }
 
-func newNode(t *testing.T) (*dqlite.Node, func()) {
+func newNode(t *testing.T) *dqlite.Node {
 	t.Helper()
-	dir, dirCleanup := newDir(t)
+	dir := t.TempDir()
 
 	id := uint64(1)
 	address := fmt.Sprintf("@%d", id+1000)
@@ -123,17 +117,16 @@ func newNode(t *testing.T) (*dqlite.Node, func()) {
 	err = node.Start()
 	require.NoError(t, err)
 
-	cleanup := func() {
+	t.Cleanup(func() {
 		require.NoError(t, node.Close())
-		dirCleanup()
-	}
+	})
 
-	return node, cleanup
+	return node
 }
 
-func addNode(t *testing.T, cli *client.Client, id uint64) (*dqlite.Node, func()) {
+func addNode(t *testing.T, cli *client.Client, id uint64) *dqlite.Node {
 	t.Helper()
-	dir, dirCleanup := newDir(t)
+	dir := t.TempDir()
 
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
@@ -145,6 +138,10 @@ func addNode(t *testing.T, cli *client.Client, id uint64) (*dqlite.Node, func())
 	err = node.Start()
 	require.NoError(t, err)
 
+	t.Cleanup(func() {
+		require.NoError(t, node.Close())
+	})
+
 	info := client.NodeInfo{
 		ID:      id,
 		Address: address,
@@ -154,29 +151,5 @@ func addNode(t *testing.T, cli *client.Client, id uint64) (*dqlite.Node, func())
 	err = cli.Add(ctx, info)
 	require.NoError(t, err)
 
-	cleanup := func() {
-		require.NoError(t, node.Close())
-		dirCleanup()
-	}
-
-	return node, cleanup
-}
-
-// Return a new temporary directory.
-func newDir(t *testing.T) (string, func()) {
-	t.Helper()
-
-	dir, err := os.MkdirTemp("", "dqlite-replication-test-")
-	assert.NoError(t, err)
-
-	cleanup := func() {
-		_, err := os.Stat(dir)
-		if err != nil {
-			assert.True(t, os.IsNotExist(err))
-		} else {
-			assert.NoError(t, os.RemoveAll(dir))
-		}
-	}
-
-	return dir, cleanup
+	return node
 }
