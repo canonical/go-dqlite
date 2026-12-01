@@ -112,7 +112,7 @@ func TestNew_SecondJoiner(t *testing.T) {
 func TestNew_ThirdJoiner(t *testing.T) {
 	apps := []*testApp{}
 
-	for i := 0; i < 4; i++ {
+	for i := range 4 {
 		addr := fmt.Sprintf("127.0.0.1:900%d", i+1)
 		options := []app.Option{app.WithAddress(addr)}
 		if i > 0 {
@@ -144,7 +144,7 @@ func TestNew_ThirdJoiner(t *testing.T) {
 func TestNew_FourthJoiner(t *testing.T) {
 	apps := []*testApp{}
 
-	for i := 0; i < 5; i++ {
+	for i := range 5 {
 		addr := fmt.Sprintf("127.0.0.1:900%d", i+1)
 		options := []app.Option{app.WithAddress(addr)}
 		if i > 0 {
@@ -177,7 +177,7 @@ func TestNew_FourthJoiner(t *testing.T) {
 func TestNew_FifthJoiner(t *testing.T) {
 	apps := []*testApp{}
 
-	for i := 0; i < 6; i++ {
+	for i := range 6 {
 		addr := fmt.Sprintf("127.0.0.1:900%d", i+1)
 		options := []app.Option{app.WithAddress(addr)}
 		if i > 0 {
@@ -211,7 +211,7 @@ func TestNew_FifthJoiner(t *testing.T) {
 func TestNew_SixthJoiner(t *testing.T) {
 	apps := []*testApp{}
 
-	for i := 0; i < 7; i++ {
+	for i := range 7 {
 		addr := fmt.Sprintf("127.0.0.1:900%d", i+1)
 		options := []app.Option{app.WithAddress(addr)}
 		if i > 0 {
@@ -247,7 +247,7 @@ func TestHandover_Voter(t *testing.T) {
 	n := 4
 	apps := make([]*testApp, n)
 
-	for i := 0; i < n; i++ {
+	for i := range n {
 		addr := fmt.Sprintf("127.0.0.1:900%d", i+1)
 		options := []app.Option{app.WithAddress(addr)}
 		if i > 0 {
@@ -290,7 +290,7 @@ func TestHandover_TwoNodes(t *testing.T) {
 	n := 2
 	apps := make([]*testApp, n)
 
-	for i := 0; i < n; i++ {
+	for i := range n {
 		addr := fmt.Sprintf("127.0.0.1:900%d", i+1)
 		options := []app.Option{app.WithAddress(addr)}
 		if i > 0 {
@@ -324,7 +324,7 @@ func TestHandover_VoterHonorFailureDomain(t *testing.T) {
 	n := 6
 	apps := make([]*testApp, n)
 
-	for i := 0; i < n; i++ {
+	for i := range n {
 		addr := fmt.Sprintf("127.0.0.1:900%d", i+1)
 		options := []app.Option{
 			app.WithAddress(addr),
@@ -379,7 +379,7 @@ func TestHandover_GracefulShutdown(t *testing.T) {
 	n := 3
 	apps := make([]*app.App, n)
 
-	for i := 0; i < n; i++ {
+	for i := range n {
 		dir := t.TempDir()
 
 		addr := fmt.Sprintf("127.0.0.1:900%d", i+1)
@@ -426,7 +426,7 @@ func TestHandover_StandBy(t *testing.T) {
 	n := 7
 	apps := make([]*testApp, n)
 
-	for i := 0; i < n; i++ {
+	for i := range n {
 		addr := fmt.Sprintf("127.0.0.1:900%d", i+1)
 		options := []app.Option{app.WithAddress(addr)}
 		if i > 0 {
@@ -474,7 +474,7 @@ func TestHandover_TransferLeadership(t *testing.T) {
 	n := 4
 	apps := make([]*testApp, n)
 
-	for i := 0; i < n; i++ {
+	for i := range n {
 		addr := fmt.Sprintf("127.0.0.1:900%d", i+1)
 		options := []app.Option{app.WithAddress(addr)}
 		if i > 0 {
@@ -522,7 +522,7 @@ func TestRolesAdjustment_ReplaceVoter(t *testing.T) {
 	n := 4
 	apps := make([]*testApp, n)
 
-	for i := 0; i < n; i++ {
+	for i := range n {
 		addr := fmt.Sprintf("127.0.0.1:900%d", i+1)
 		options := []app.Option{
 			app.WithAddress(addr),
@@ -564,7 +564,7 @@ func TestRolesAdjustment_ReplaceVoterHonorFailureDomain(t *testing.T) {
 	n := 6
 	apps := make([]*testApp, n)
 
-	for i := 0; i < n; i++ {
+	for i := range n {
 		addr := fmt.Sprintf("127.0.0.1:900%d", i+1)
 		options := []app.Option{
 			app.WithAddress(addr),
@@ -608,7 +608,7 @@ func TestRolesAdjustment_ImbalancedFailureDomain(t *testing.T) {
 	n := 8
 	apps := make([]*testApp, n)
 
-	for i := 0; i < n; i++ {
+	for i := range n {
 		addr := fmt.Sprintf("127.0.0.1:900%d", i+1)
 		// Half of the nodes will go to failure domain 0 and half on failure domain 1
 		fd := 0
@@ -632,7 +632,7 @@ func TestRolesAdjustment_ImbalancedFailureDomain(t *testing.T) {
 		apps[i] = app
 	}
 
-	for i := 0; i < n; i++ {
+	for i := range n {
 		cli, err := apps[i].Client(context.Background())
 		require.NoError(t, err)
 		require.NoError(t, cli.Weight(context.Background(), uint64(n-i)))
@@ -652,7 +652,7 @@ func TestRolesAdjustment_ImbalancedFailureDomain(t *testing.T) {
 		0: false,
 		1: false,
 	}
-	for i := 0; i < n; i++ {
+	for i := range n {
 		// We know we have started half of the nodes in failure domain 0 and the other half on failure domain 1
 		fd := 0
 		if i > n/2 {
@@ -675,7 +675,7 @@ func TestRolesAdjustment_ReplaceVoterHonorWeight(t *testing.T) {
 	n := 6
 	apps := make([]*testApp, n)
 
-	for i := 0; i < n; i++ {
+	for i := range n {
 		addr := fmt.Sprintf("127.0.0.1:900%d", i+1)
 		options := []app.Option{
 			app.WithAddress(addr),
@@ -734,7 +734,7 @@ func TestRolesAdjustment_CantReplaceVoter(t *testing.T) {
 	n := 4
 	apps := make([]*testApp, n)
 
-	for i := 0; i < n; i++ {
+	for i := range n {
 		addr := fmt.Sprintf("127.0.0.1:900%d", i+1)
 		options := []app.Option{
 			app.WithAddress(addr),
@@ -775,7 +775,7 @@ func TestRolesAdjustment_ReplaceStandBy(t *testing.T) {
 	n := 7
 	apps := make([]*testApp, n)
 
-	for i := 0; i < n; i++ {
+	for i := range n {
 		addr := fmt.Sprintf("127.0.0.1:900%d", i+1)
 		options := []app.Option{
 			app.WithAddress(addr),
@@ -820,7 +820,7 @@ func TestRolesAdjustment_ReplaceStandByHonorFailureDomains(t *testing.T) {
 	n := 9
 	apps := make([]*testApp, n)
 
-	for i := 0; i < n; i++ {
+	for i := range n {
 		addr := fmt.Sprintf("127.0.0.1:900%d", i+1)
 		options := []app.Option{
 			app.WithAddress(addr),
@@ -1118,7 +1118,7 @@ func TestExternalConnWithPipe(t *testing.T) {
 
 func TestParallelNewApp(t *testing.T) {
 	t.Parallel()
-	for i := 0; i < 100; i++ {
+	for i := range 100 {
 		t.Run(fmt.Sprintf("run-%d", i), func(tt *testing.T) {
 			tt.Parallel()
 			tmpDir := tt.TempDir()

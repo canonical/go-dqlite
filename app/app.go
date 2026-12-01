@@ -478,7 +478,7 @@ func (a *App) Open(ctx context.Context, database string) (*sql.DB, error) {
 		return nil, err
 	}
 
-	for i := 0; i < 60; i++ {
+	for range 60 {
 		err = db.PingContext(ctx)
 		if err == nil {
 			break

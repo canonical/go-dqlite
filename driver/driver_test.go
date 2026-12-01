@@ -158,7 +158,7 @@ func TestConn_InterruptQuery(t *testing.T) {
 
 	// When querying all these rows, dqlite will fill up more than 1
 	// response buffer allowing us to interrupt an active query.
-	for i := 0; i < 4098; i++ {
+	for range 4098 {
 		_, err = execer.ExecContext(context.Background(), "INSERT INTO test(n) VALUES(1)", nil)
 		require.NoError(t, err)
 	}
@@ -614,7 +614,7 @@ func Test_DescribeLastEntry(t *testing.T) {
 	stmt, err := conn.Prepare(`INSERT INTO test(n) VALUES(?)`)
 	require.NoError(t, err)
 
-	for i := 0; i < 300; i++ {
+	for i := range 300 {
 		values := []driver.NamedValue{{Ordinal: 1, Value: int64(i)}}
 		_, err := stmt.(driver.StmtExecContext).ExecContext(context.Background(), values)
 		require.NoError(t, err)
