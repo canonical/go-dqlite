@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"net"
-	"os"
 	"testing"
 	"time"
 
@@ -17,8 +16,7 @@ import (
 
 // Successful connection.
 func TestConnector_Success(t *testing.T) {
-	address, cleanup := newNode(t, 0)
-	defer cleanup()
+	address := newNode(t, 0)
 
 	store := newStore(t, []string{address})
 
@@ -74,8 +72,7 @@ func TestConnector_LeaderTracker(t *testing.T) {
 		o.expectedLog = append(o.expectedLog, "DEBUG: reusing shared connection to @test-0")
 	}
 
-	address, cleanup := newNode(t, 0)
-	defer cleanup()
+	address := newNode(t, 0)
 	store := newStore(t, []string{address})
 	log, checkLog := newLogFunc(t)
 	connector := protocol.NewLeaderConnector(store, protocol.Config{RetryLimit: 1, PermitShared: true}, log)
@@ -418,11 +415,11 @@ func newStore(t *testing.T, addresses []string) protocol.NodeStore {
 	return store
 }
 
-func newNode(t *testing.T, index int) (string, func()) {
+func newNode(t *testing.T, index int) string {
 	t.Helper()
 
 	id := uint64(index + 1)
-	dir, dirCleanup := newDir(t)
+	dir := t.TempDir()
 
 	address := fmt.Sprintf("@test-%d", index)
 
@@ -433,30 +430,10 @@ func newNode(t *testing.T, index int) (string, func()) {
 	require.NoError(t, err)
 
 	require.NoError(t, server.Start())
-	cleanup := func() {
+	t.Cleanup(func() {
 		require.NoError(t, server.Stop())
 		server.Close()
-		dirCleanup()
-	}
+	})
 
-	return address, cleanup
-}
-
-// Return a new temporary directory.
-func newDir(t *testing.T) (string, func()) {
-	t.Helper()
-
-	dir, err := os.MkdirTemp("", "dqlite-connector-test-")
-	assert.NoError(t, err)
-
-	cleanup := func() {
-		_, err := os.Stat(dir)
-		if err != nil {
-			assert.True(t, os.IsNotExist(err))
-		} else {
-			assert.NoError(t, os.RemoveAll(dir))
-		}
-	}
-
-	return dir, cleanup
+	return address
 }

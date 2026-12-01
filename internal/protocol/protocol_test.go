@@ -33,8 +33,7 @@ import (
 
 // Test sending a request that needs to be written into the dynamic buffer.
 func TestProtocol_RequestWithDynamicBuffer(t *testing.T) {
-	p, cleanup := newProtocol(t)
-	defer cleanup()
+	p := newProtocol(t)
 
 	request, response := newMessagePair(64, 64)
 
@@ -57,8 +56,7 @@ CREATE TABLE baz (n INT);
 }
 
 func TestProtocol_Prepare(t *testing.T) {
-	c, cleanup := newProtocol(t)
-	defer cleanup()
+	c := newProtocol(t)
 
 	request, response := newMessagePair(64, 64)
 
@@ -141,10 +139,10 @@ func TestProtocol_Query(t *testing.T) {
 }
 */
 
-func newProtocol(t *testing.T) (*protocol.Protocol, func()) {
+func newProtocol(t *testing.T) *protocol.Protocol {
 	t.Helper()
 
-	address, serverCleanup := newNode(t, 0)
+	address := newNode(t, 0)
 
 	store := newStore(t, []string{address})
 	config := protocol.Config{
@@ -160,12 +158,11 @@ func newProtocol(t *testing.T) (*protocol.Protocol, func()) {
 
 	require.NoError(t, err)
 
-	cleanup := func() {
+	t.Cleanup(func() {
 		proto.Close()
-		serverCleanup()
-	}
+	})
 
-	return proto, cleanup
+	return proto
 }
 
 // Perform a client call.
