@@ -3,9 +3,7 @@ package bindings_test
 import (
 	"context"
 	"encoding/binary"
-	"io/ioutil"
 	"net"
-	"os"
 	"strings"
 	"testing"
 	"time"
@@ -17,13 +15,11 @@ import (
 )
 
 func TestNode_Create(t *testing.T) {
-	_, cleanup := newNode(t)
-	defer cleanup()
+	newNode(t)
 }
 
 func TestNode_Start(t *testing.T) {
-	dir, cleanup := newDir(t)
-	defer cleanup()
+	dir := t.TempDir()
 
 	server, err := bindings.NewNode(context.Background(), 1, "1", dir)
 	require.NoError(t, err)
@@ -46,8 +42,7 @@ func TestNode_Start(t *testing.T) {
 }
 
 func TestNode_Restart(t *testing.T) {
-	dir, cleanup := newDir(t)
-	defer cleanup()
+	dir := t.TempDir()
 
 	server, err := bindings.NewNode(context.Background(), 1, "1", dir)
 	require.NoError(t, err)
@@ -69,8 +64,7 @@ func TestNode_Restart(t *testing.T) {
 }
 
 func TestNode_Start_Inet(t *testing.T) {
-	dir, cleanup := newDir(t)
-	defer cleanup()
+	dir := t.TempDir()
 
 	server, err := bindings.NewNode(context.Background(), 1, "1", dir)
 	require.NoError(t, err)
@@ -91,8 +85,7 @@ func TestNode_Start_Inet(t *testing.T) {
 }
 
 func TestNode_Leader(t *testing.T) {
-	_, cleanup := newNode(t)
-	defer cleanup()
+	newNode(t)
 
 	conn := newClient(t)
 
@@ -104,8 +97,7 @@ func TestNode_Leader(t *testing.T) {
 }
 
 func TestNode_Autorecovery(t *testing.T) {
-	dir, cleanup := newDir(t)
-	defer cleanup()
+	dir := t.TempDir()
 
 	server, err := bindings.NewNode(context.Background(), 1, "1", dir)
 	require.NoError(t, err)
@@ -118,8 +110,7 @@ func TestNode_Autorecovery(t *testing.T) {
 func TestNode_SetBusyTimeout(t *testing.T) {
 	const firstBusyTimeoutVersion = 1_18_02
 
-	dir, cleanup := newDir(t)
-	defer cleanup()
+	dir := t.TempDir()
 
 	server, err := bindings.NewNode(context.Background(), 1, "1", dir)
 	require.NoError(t, err)
@@ -184,10 +175,10 @@ func TestNode_SetBusyTimeout(t *testing.T) {
 // }
 
 // Create a new Node object for tests.
-func newNode(t *testing.T) (*bindings.Node, func()) {
+func newNode(t *testing.T) *bindings.Node {
 	t.Helper()
 
-	dir, dirCleanup := newDir(t)
+	dir := t.TempDir()
 
 	server, err := bindings.NewNode(context.Background(), 1, "1", dir)
 	require.NoError(t, err)
@@ -197,13 +188,12 @@ func newNode(t *testing.T) (*bindings.Node, func()) {
 
 	require.NoError(t, server.Start())
 
-	cleanup := func() {
+	t.Cleanup(func() {
 		require.NoError(t, server.Stop())
 		server.Close()
-		dirCleanup()
-	}
+	})
 
-	return server, cleanup
+	return server
 }
 
 // Create a new client network connection, performing the handshake.
@@ -244,23 +234,4 @@ func makeClientRequest(t *testing.T, conn net.Conn, kind byte) []byte {
 	require.NoError(t, err)
 
 	return buf
-}
-
-// Return a new temporary directory.
-func newDir(t *testing.T) (string, func()) {
-	t.Helper()
-
-	dir, err := ioutil.TempDir("", "dqlite-replication-test-")
-	assert.NoError(t, err)
-
-	cleanup := func() {
-		_, err := os.Stat(dir)
-		if err != nil {
-			assert.True(t, os.IsNotExist(err))
-		} else {
-			assert.NoError(t, os.RemoveAll(dir))
-		}
-	}
-
-	return dir, cleanup
 }

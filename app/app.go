@@ -478,7 +478,7 @@ func (a *App) Open(ctx context.Context, database string) (*sql.DB, error) {
 		return nil, err
 	}
 
-	for i := 0; i < 60; i++ {
+	for range 60 {
 		err = db.PingContext(ctx)
 		if err == nil {
 			break
@@ -767,19 +767,19 @@ func (a *App) clientOptions() []client.Option {
 	}
 }
 
-func (a *App) debug(format string, args ...interface{}) {
+func (a *App) debug(format string, args ...any) {
 	a.log(client.LogDebug, format, args...)
 }
 
 //lint:ignore U1000 not currently used but preserved for consistency
-func (a *App) info(format string, args ...interface{}) {
+func (a *App) info(format string, args ...any) {
 	a.log(client.LogInfo, format, args...)
 }
 
-func (a *App) warn(format string, args ...interface{}) {
+func (a *App) warn(format string, args ...any) {
 	a.log(client.LogWarn, format, args...)
 }
 
-func (a *App) error(format string, args ...interface{}) {
+func (a *App) error(format string, args ...any) {
 	a.log(client.LogError, format, args...)
 }

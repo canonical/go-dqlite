@@ -12,8 +12,7 @@ import (
 )
 
 func TestMembership(t *testing.T) {
-	infos, cleanup := setup(t)
-	defer cleanup()
+	infos := setup(t)
 
 	store := client.NewInmemNodeStore()
 	store.Set(context.Background(), infos[:1])
@@ -29,30 +28,26 @@ func TestMembership(t *testing.T) {
 	require.NoError(t, err)
 }
 
-func setup(t *testing.T) ([]client.NodeInfo, func()) {
-	n := 3
-	nodes := make([]*dqlite.Node, n)
-	infos := make([]client.NodeInfo, n)
-	var cleanups []func()
+func setup(t *testing.T) []client.NodeInfo {
+	t.Helper()
 
-	for i := range nodes {
+	n := 3
+	infos := make([]client.NodeInfo, n)
+
+	for i := range infos {
 		id := uint64(i + 1)
 		address := fmt.Sprintf("@test-%d", id)
-		dir, cleanup := newDir(t)
-		cleanups = append(cleanups, cleanup)
+		dir := t.TempDir()
 		node, err := dqlite.New(id, address, dir, dqlite.WithBindAddress(address))
 		require.NoError(t, err)
-		nodes[i] = node
 		infos[i].ID = id
 		infos[i].Address = address
 		err = node.Start()
 		require.NoError(t, err)
-		cleanups = append(cleanups, func() { node.Close() })
+		t.Cleanup(func() {
+			require.NoError(t, node.Close())
+		})
 	}
 
-	return infos, func() {
-		for i := len(cleanups) - 1; i >= 0; i-- {
-			cleanups[i]()
-		}
-	}
+	return infos
 }

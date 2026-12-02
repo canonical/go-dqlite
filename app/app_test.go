@@ -8,13 +8,12 @@ import (
 	"database/sql"
 	"encoding/binary"
 	"fmt"
-	"io/ioutil"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
-	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -28,8 +27,7 @@ import (
 
 // Create a pristine bootstrap node with default value.
 func TestNew_PristineDefault(t *testing.T) {
-	_, cleanup := newApp(t, app.WithAddress("127.0.0.1:9000"))
-	defer cleanup()
+	newApp(t, app.WithAddress("127.0.0.1:9000"))
 }
 
 // Create a pristine joining node.
@@ -37,11 +35,9 @@ func TestNew_PristineJoiner(t *testing.T) {
 	addr1 := "127.0.0.1:9001"
 	addr2 := "127.0.0.1:9002"
 
-	app1, cleanup := newApp(t, app.WithAddress(addr1))
-	defer cleanup()
+	app1 := newApp(t, app.WithAddress(addr1))
 
-	app2, cleanup := newApp(t, app.WithAddress(addr2), app.WithCluster([]string{addr1}))
-	defer cleanup()
+	app2 := newApp(t, app.WithAddress(addr2), app.WithCluster([]string{addr1}))
 
 	require.NoError(t, app2.Ready(context.Background()))
 
@@ -65,20 +61,17 @@ func TestNew_JoinerRestart(t *testing.T) {
 	addr1 := "127.0.0.1:9001"
 	addr2 := "127.0.0.1:9002"
 
-	app1, cleanup := newApp(t, app.WithAddress(addr1))
-	defer cleanup()
+	app1 := newApp(t, app.WithAddress(addr1))
 
 	require.NoError(t, app1.Ready(context.Background()))
 
-	dir2, cleanup := newDir(t)
-	defer cleanup()
+	dir2 := t.TempDir()
 
-	app2, cleanup := newAppWithDir(t, dir2, app.WithAddress(addr2), app.WithCluster([]string{addr1}))
+	app2 := newAppWithDir(t, dir2, app.WithAddress(addr2), app.WithCluster([]string{addr1}))
 	require.NoError(t, app2.Ready(context.Background()))
-	cleanup()
+	require.NoError(t, app2.Close())
 
-	app2, cleanup = newAppWithDir(t, dir2, app.WithAddress(addr2))
-	defer cleanup()
+	app2 = newAppWithDir(t, dir2, app.WithAddress(addr2))
 
 	require.NoError(t, app2.Ready(context.Background()))
 }
@@ -89,16 +82,13 @@ func TestNew_SecondJoiner(t *testing.T) {
 	addr2 := "127.0.0.1:9002"
 	addr3 := "127.0.0.1:9003"
 
-	app1, cleanup := newApp(t, app.WithAddress(addr1))
-	defer cleanup()
+	app1 := newApp(t, app.WithAddress(addr1))
 
-	app2, cleanup := newApp(t, app.WithAddress(addr2), app.WithCluster([]string{addr1}))
-	defer cleanup()
+	app2 := newApp(t, app.WithAddress(addr2), app.WithCluster([]string{addr1}))
 
 	require.NoError(t, app2.Ready(context.Background()))
 
-	app3, cleanup := newApp(t, app.WithAddress(addr3), app.WithCluster([]string{addr1}))
-	defer cleanup()
+	app3 := newApp(t, app.WithAddress(addr3), app.WithCluster([]string{addr1}))
 
 	require.NoError(t, app3.Ready(context.Background()))
 
@@ -120,17 +110,16 @@ func TestNew_SecondJoiner(t *testing.T) {
 
 // The third joiner gets the stand-by role.
 func TestNew_ThirdJoiner(t *testing.T) {
-	apps := []*app.App{}
+	apps := []*testApp{}
 
-	for i := 0; i < 4; i++ {
+	for i := range 4 {
 		addr := fmt.Sprintf("127.0.0.1:900%d", i+1)
 		options := []app.Option{app.WithAddress(addr)}
 		if i > 0 {
 			options = append(options, app.WithCluster([]string{"127.0.0.1:9001"}))
 		}
 
-		app, cleanup := newApp(t, options...)
-		defer cleanup()
+		app := newApp(t, options...)
 
 		require.NoError(t, app.Ready(context.Background()))
 
@@ -153,17 +142,16 @@ func TestNew_ThirdJoiner(t *testing.T) {
 
 // The fourth joiner gets the stand-by role.
 func TestNew_FourthJoiner(t *testing.T) {
-	apps := []*app.App{}
+	apps := []*testApp{}
 
-	for i := 0; i < 5; i++ {
+	for i := range 5 {
 		addr := fmt.Sprintf("127.0.0.1:900%d", i+1)
 		options := []app.Option{app.WithAddress(addr)}
 		if i > 0 {
 			options = append(options, app.WithCluster([]string{"127.0.0.1:9001"}))
 		}
 
-		app, cleanup := newApp(t, options...)
-		defer cleanup()
+		app := newApp(t, options...)
 
 		require.NoError(t, app.Ready(context.Background()))
 
@@ -187,17 +175,16 @@ func TestNew_FourthJoiner(t *testing.T) {
 
 // The fifth joiner gets the stand-by role.
 func TestNew_FifthJoiner(t *testing.T) {
-	apps := []*app.App{}
+	apps := []*testApp{}
 
-	for i := 0; i < 6; i++ {
+	for i := range 6 {
 		addr := fmt.Sprintf("127.0.0.1:900%d", i+1)
 		options := []app.Option{app.WithAddress(addr)}
 		if i > 0 {
 			options = append(options, app.WithCluster([]string{"127.0.0.1:9001"}))
 		}
 
-		app, cleanup := newApp(t, options...)
-		defer cleanup()
+		app := newApp(t, options...)
 
 		require.NoError(t, app.Ready(context.Background()))
 
@@ -222,17 +209,16 @@ func TestNew_FifthJoiner(t *testing.T) {
 
 // The sixth joiner gets the spare role.
 func TestNew_SixthJoiner(t *testing.T) {
-	apps := []*app.App{}
+	apps := []*testApp{}
 
-	for i := 0; i < 7; i++ {
+	for i := range 7 {
 		addr := fmt.Sprintf("127.0.0.1:900%d", i+1)
 		options := []app.Option{app.WithAddress(addr)}
 		if i > 0 {
 			options = append(options, app.WithCluster([]string{"127.0.0.1:9001"}))
 		}
 
-		app, cleanup := newApp(t, options...)
-		defer cleanup()
+		app := newApp(t, options...)
 
 		require.NoError(t, app.Ready(context.Background()))
 
@@ -259,17 +245,16 @@ func TestNew_SixthJoiner(t *testing.T) {
 // Transfer voting rights to another online node.
 func TestHandover_Voter(t *testing.T) {
 	n := 4
-	apps := make([]*app.App, n)
+	apps := make([]*testApp, n)
 
-	for i := 0; i < n; i++ {
+	for i := range n {
 		addr := fmt.Sprintf("127.0.0.1:900%d", i+1)
 		options := []app.Option{app.WithAddress(addr)}
 		if i > 0 {
 			options = append(options, app.WithCluster([]string{"127.0.0.1:9001"}))
 		}
 
-		app, cleanup := newApp(t, options...)
-		defer cleanup()
+		app := newApp(t, options...)
 
 		require.NoError(t, app.Ready(context.Background()))
 
@@ -303,17 +288,16 @@ func TestHandover_Voter(t *testing.T) {
 // on the voter, the role and leadership are transfered.
 func TestHandover_TwoNodes(t *testing.T) {
 	n := 2
-	apps := make([]*app.App, n)
+	apps := make([]*testApp, n)
 
-	for i := 0; i < n; i++ {
+	for i := range n {
 		addr := fmt.Sprintf("127.0.0.1:900%d", i+1)
 		options := []app.Option{app.WithAddress(addr)}
 		if i > 0 {
 			options = append(options, app.WithCluster([]string{"127.0.0.1:9001"}))
 		}
 
-		app, cleanup := newApp(t, options...)
-		defer cleanup()
+		app := newApp(t, options...)
 
 		require.NoError(t, app.Ready(context.Background()))
 
@@ -338,9 +322,9 @@ func TestHandover_TwoNodes(t *testing.T) {
 // into account.
 func TestHandover_VoterHonorFailureDomain(t *testing.T) {
 	n := 6
-	apps := make([]*app.App, n)
+	apps := make([]*testApp, n)
 
-	for i := 0; i < n; i++ {
+	for i := range n {
 		addr := fmt.Sprintf("127.0.0.1:900%d", i+1)
 		options := []app.Option{
 			app.WithAddress(addr),
@@ -350,8 +334,7 @@ func TestHandover_VoterHonorFailureDomain(t *testing.T) {
 			options = append(options, app.WithCluster([]string{"127.0.0.1:9001"}))
 		}
 
-		app, cleanup := newApp(t, options...)
-		defer cleanup()
+		app := newApp(t, options...)
 
 		require.NoError(t, app.Ready(context.Background()))
 
@@ -380,8 +363,7 @@ func TestHandover_VoterHonorFailureDomain(t *testing.T) {
 
 // Handover with a sinle node.
 func TestHandover_SingleNode(t *testing.T) {
-	dir, cleanup := newDir(t)
-	defer cleanup()
+	dir := t.TempDir()
 
 	app, err := app.New(dir, app.WithAddress("127.0.0.1:9001"))
 	require.NoError(t, err)
@@ -397,12 +379,11 @@ func TestHandover_GracefulShutdown(t *testing.T) {
 	n := 3
 	apps := make([]*app.App, n)
 
-	for i := 0; i < n; i++ {
-		dir, cleanup := newDir(t)
-		defer cleanup()
+	for i := range n {
+		dir := t.TempDir()
 
 		addr := fmt.Sprintf("127.0.0.1:900%d", i+1)
-		log := func(l client.LogLevel, format string, a ...interface{}) {
+		log := func(l client.LogLevel, format string, a ...any) {
 			format = fmt.Sprintf("%s - %d: %s: %s", time.Now().Format("15:04:01.000"), i, l.String(), format)
 			t.Logf(format, a...)
 		}
@@ -443,17 +424,16 @@ func TestHandover_GracefulShutdown(t *testing.T) {
 // Transfer the stand-by role to another online node.
 func TestHandover_StandBy(t *testing.T) {
 	n := 7
-	apps := make([]*app.App, n)
+	apps := make([]*testApp, n)
 
-	for i := 0; i < n; i++ {
+	for i := range n {
 		addr := fmt.Sprintf("127.0.0.1:900%d", i+1)
 		options := []app.Option{app.WithAddress(addr)}
 		if i > 0 {
 			options = append(options, app.WithCluster([]string{"127.0.0.1:9001"}))
 		}
 
-		app, cleanup := newApp(t, options...)
-		defer cleanup()
+		app := newApp(t, options...)
 
 		require.NoError(t, app.Ready(context.Background()))
 
@@ -492,17 +472,16 @@ func TestHandover_StandBy(t *testing.T) {
 // Transfer leadership and voting rights to another node.
 func TestHandover_TransferLeadership(t *testing.T) {
 	n := 4
-	apps := make([]*app.App, n)
+	apps := make([]*testApp, n)
 
-	for i := 0; i < n; i++ {
+	for i := range n {
 		addr := fmt.Sprintf("127.0.0.1:900%d", i+1)
 		options := []app.Option{app.WithAddress(addr)}
 		if i > 0 {
 			options = append(options, app.WithCluster([]string{"127.0.0.1:9001"}))
 		}
 
-		app, cleanup := newApp(t, options...)
-		defer cleanup()
+		app := newApp(t, options...)
 
 		require.NoError(t, app.Ready(context.Background()))
 
@@ -541,10 +520,9 @@ func TestHandover_TransferLeadership(t *testing.T) {
 // If a voter goes offline, another node takes its place.
 func TestRolesAdjustment_ReplaceVoter(t *testing.T) {
 	n := 4
-	apps := make([]*app.App, n)
-	cleanups := make([]func(), n)
+	apps := make([]*testApp, n)
 
-	for i := 0; i < n; i++ {
+	for i := range n {
 		addr := fmt.Sprintf("127.0.0.1:900%d", i+1)
 		options := []app.Option{
 			app.WithAddress(addr),
@@ -554,20 +532,15 @@ func TestRolesAdjustment_ReplaceVoter(t *testing.T) {
 			options = append(options, app.WithCluster([]string{"127.0.0.1:9001"}))
 		}
 
-		app, cleanup := newApp(t, options...)
+		app := newApp(t, options...)
 
 		require.NoError(t, app.Ready(context.Background()))
 
 		apps[i] = app
-		cleanups[i] = cleanup
 	}
 
-	defer cleanups[0]()
-	defer cleanups[1]()
-	defer cleanups[3]()
-
 	// A voter goes offline.
-	cleanups[2]()
+	require.NoError(t, apps[2].Close())
 
 	time.Sleep(8 * time.Second)
 
@@ -589,10 +562,9 @@ func TestRolesAdjustment_ReplaceVoter(t *testing.T) {
 // voters.
 func TestRolesAdjustment_ReplaceVoterHonorFailureDomain(t *testing.T) {
 	n := 6
-	apps := make([]*app.App, n)
-	cleanups := make([]func(), n)
+	apps := make([]*testApp, n)
 
-	for i := 0; i < n; i++ {
+	for i := range n {
 		addr := fmt.Sprintf("127.0.0.1:900%d", i+1)
 		options := []app.Option{
 			app.WithAddress(addr),
@@ -603,22 +575,15 @@ func TestRolesAdjustment_ReplaceVoterHonorFailureDomain(t *testing.T) {
 			options = append(options, app.WithCluster([]string{"127.0.0.1:9001"}))
 		}
 
-		app, cleanup := newApp(t, options...)
+		app := newApp(t, options...)
 
 		require.NoError(t, app.Ready(context.Background()))
 
 		apps[i] = app
-		cleanups[i] = cleanup
 	}
 
-	defer cleanups[0]()
-	defer cleanups[1]()
-	defer cleanups[3]()
-	defer cleanups[4]()
-	defer cleanups[5]()
-
 	// A voter in failure domain 2 goes offline.
-	cleanups[2]()
+	require.NoError(t, apps[2].Close())
 
 	time.Sleep(18 * time.Second)
 
@@ -641,10 +606,9 @@ func TestRolesAdjustment_ReplaceVoterHonorFailureDomain(t *testing.T) {
 // If cluster is imbalanced (all voters in one failure domain), roles get re-shuffled.
 func TestRolesAdjustment_ImbalancedFailureDomain(t *testing.T) {
 	n := 8
-	apps := make([]*app.App, n)
-	cleanups := make([]func(), n)
+	apps := make([]*testApp, n)
 
-	for i := 0; i < n; i++ {
+	for i := range n {
 		addr := fmt.Sprintf("127.0.0.1:900%d", i+1)
 		// Half of the nodes will go to failure domain 0 and half on failure domain 1
 		fd := 0
@@ -661,19 +625,14 @@ func TestRolesAdjustment_ImbalancedFailureDomain(t *testing.T) {
 		}
 
 		// Nodes on failure domain 0 are started first so all voters are initially there.
-		app, cleanup := newApp(t, options...)
+		app := newApp(t, options...)
 
 		require.NoError(t, app.Ready(context.Background()))
 
 		apps[i] = app
-		cleanups[i] = cleanup
 	}
 
-	for i := 0; i < n; i++ {
-		defer cleanups[i]()
-	}
-
-	for i := 0; i < n; i++ {
+	for i := range n {
 		cli, err := apps[i].Client(context.Background())
 		require.NoError(t, err)
 		require.NoError(t, cli.Weight(context.Background(), uint64(n-i)))
@@ -693,7 +652,7 @@ func TestRolesAdjustment_ImbalancedFailureDomain(t *testing.T) {
 		0: false,
 		1: false,
 	}
-	for i := 0; i < n; i++ {
+	for i := range n {
 		// We know we have started half of the nodes in failure domain 0 and the other half on failure domain 1
 		fd := 0
 		if i > n/2 {
@@ -714,10 +673,9 @@ func TestRolesAdjustment_ImbalancedFailureDomain(t *testing.T) {
 // given to candidates with lower weights.
 func TestRolesAdjustment_ReplaceVoterHonorWeight(t *testing.T) {
 	n := 6
-	apps := make([]*app.App, n)
-	cleanups := make([]func(), n)
+	apps := make([]*testApp, n)
 
-	for i := 0; i < n; i++ {
+	for i := range n {
 		addr := fmt.Sprintf("127.0.0.1:900%d", i+1)
 		options := []app.Option{
 			app.WithAddress(addr),
@@ -727,22 +685,15 @@ func TestRolesAdjustment_ReplaceVoterHonorWeight(t *testing.T) {
 			options = append(options, app.WithCluster([]string{"127.0.0.1:9001"}))
 		}
 
-		app, cleanup := newApp(t, options...)
+		app := newApp(t, options...)
 
 		require.NoError(t, app.Ready(context.Background()))
 
 		apps[i] = app
-		cleanups[i] = cleanup
 	}
 
-	defer cleanups[0]()
-	defer cleanups[1]()
-	defer cleanups[3]()
-	defer cleanups[4]()
-	defer cleanups[5]()
-
 	// A voter in failure domain 2 goes offline.
-	cleanups[2]()
+	require.NoError(t, apps[2].Close())
 
 	cli, err := apps[3].Client(context.Background())
 	require.NoError(t, err)
@@ -781,10 +732,9 @@ func TestRolesAdjustment_ReplaceVoterHonorWeight(t *testing.T) {
 // chagnes.
 func TestRolesAdjustment_CantReplaceVoter(t *testing.T) {
 	n := 4
-	apps := make([]*app.App, n)
-	cleanups := make([]func(), n)
+	apps := make([]*testApp, n)
 
-	for i := 0; i < n; i++ {
+	for i := range n {
 		addr := fmt.Sprintf("127.0.0.1:900%d", i+1)
 		options := []app.Option{
 			app.WithAddress(addr),
@@ -794,20 +744,16 @@ func TestRolesAdjustment_CantReplaceVoter(t *testing.T) {
 			options = append(options, app.WithCluster([]string{"127.0.0.1:9001"}))
 		}
 
-		app, cleanup := newApp(t, options...)
+		app := newApp(t, options...)
 
 		require.NoError(t, app.Ready(context.Background()))
 
 		apps[i] = app
-		cleanups[i] = cleanup
 	}
 
-	defer cleanups[0]()
-	defer cleanups[1]()
-
 	// A voter and a spare go offline.
-	cleanups[3]()
-	cleanups[2]()
+	require.NoError(t, apps[3].Close())
+	require.NoError(t, apps[2].Close())
 
 	time.Sleep(12 * time.Second)
 
@@ -827,10 +773,9 @@ func TestRolesAdjustment_CantReplaceVoter(t *testing.T) {
 // If a stand-by goes offline, another node takes its place.
 func TestRolesAdjustment_ReplaceStandBy(t *testing.T) {
 	n := 7
-	apps := make([]*app.App, n)
-	cleanups := make([]func(), n)
+	apps := make([]*testApp, n)
 
-	for i := 0; i < n; i++ {
+	for i := range n {
 		addr := fmt.Sprintf("127.0.0.1:900%d", i+1)
 		options := []app.Option{
 			app.WithAddress(addr),
@@ -840,23 +785,15 @@ func TestRolesAdjustment_ReplaceStandBy(t *testing.T) {
 			options = append(options, app.WithCluster([]string{"127.0.0.1:9001"}))
 		}
 
-		app, cleanup := newApp(t, options...)
+		app := newApp(t, options...)
 
 		require.NoError(t, app.Ready(context.Background()))
 
 		apps[i] = app
-		cleanups[i] = cleanup
 	}
 
-	defer cleanups[0]()
-	defer cleanups[1]()
-	defer cleanups[2]()
-	defer cleanups[3]()
-	defer cleanups[5]()
-	defer cleanups[6]()
-
 	// A stand-by goes offline.
-	cleanups[4]()
+	require.NoError(t, apps[4].Close())
 
 	time.Sleep(20 * time.Second)
 
@@ -881,10 +818,9 @@ func TestRolesAdjustment_ReplaceStandBy(t *testing.T) {
 // stand-bys.
 func TestRolesAdjustment_ReplaceStandByHonorFailureDomains(t *testing.T) {
 	n := 9
-	apps := make([]*app.App, n)
-	cleanups := make([]func(), n)
+	apps := make([]*testApp, n)
 
-	for i := 0; i < n; i++ {
+	for i := range n {
 		addr := fmt.Sprintf("127.0.0.1:900%d", i+1)
 		options := []app.Option{
 			app.WithAddress(addr),
@@ -895,25 +831,15 @@ func TestRolesAdjustment_ReplaceStandByHonorFailureDomains(t *testing.T) {
 			options = append(options, app.WithCluster([]string{"127.0.0.1:9001"}))
 		}
 
-		app, cleanup := newApp(t, options...)
+		app := newApp(t, options...)
 
 		require.NoError(t, app.Ready(context.Background()))
 
 		apps[i] = app
-		cleanups[i] = cleanup
 	}
 
-	defer cleanups[0]()
-	defer cleanups[1]()
-	defer cleanups[2]()
-	defer cleanups[3]()
-	defer cleanups[5]()
-	defer cleanups[6]()
-	defer cleanups[7]()
-	defer cleanups[8]()
-
 	// A stand-by from failure domain 1 goes offline.
-	cleanups[4]()
+	require.NoError(t, apps[4].Close())
 
 	time.Sleep(20 * time.Second)
 
@@ -938,8 +864,7 @@ func TestRolesAdjustment_ReplaceStandByHonorFailureDomains(t *testing.T) {
 
 // Open a database on a fresh one-node cluster.
 func TestOpen(t *testing.T) {
-	app, cleanup := newApp(t, app.WithAddress("127.0.0.1:9000"))
-	defer cleanup()
+	app := newApp(t, app.WithAddress("127.0.0.1:9000"))
 
 	db, err := app.Open(context.Background(), "test")
 	require.NoError(t, err)
@@ -955,8 +880,7 @@ func TestOpenDisk(t *testing.T) {
 		t.Skipf("disk mode is not supported anymore.")
 	}
 
-	app, cleanup := newApp(t, app.WithAddress("127.0.0.1:9000"), app.WithDiskMode(true))
-	defer cleanup()
+	app := newApp(t, app.WithAddress("127.0.0.1:9000"), app.WithDiskMode(true))
 
 	db, err := app.Open(context.Background(), "test")
 	require.NoError(t, err)
@@ -975,8 +899,7 @@ func TestOptions(t *testing.T) {
 		app.WithTracing(client.LogDebug),
 		app.WithBlockSize(64 * 1024),
 	}
-	app, cleanup := newApp(t, options...)
-	defer cleanup()
+	app := newApp(t, options...)
 	require.NotNil(t, app)
 }
 
@@ -987,8 +910,7 @@ func TestFailingOptions(t *testing.T) {
 		app.WithBlockSize(512 * 1024), // This will cause an error
 	}
 
-	dir, dirCleanup := newDir(t)
-	defer dirCleanup()
+	dir := t.TempDir()
 
 	app, err := app.New(dir, options...)
 	require.Error(t, err)
@@ -1000,8 +922,7 @@ func TestProxy_Error(t *testing.T) {
 	cert, pool := loadCert(t)
 	dial := client.DialFuncWithTLS(client.DefaultDialFunc, app.SimpleDialTLSConfig(cert, pool))
 
-	_, cleanup := newApp(t, app.WithAddress("127.0.0.1:9000"))
-	defer cleanup()
+	newApp(t, app.WithAddress("127.0.0.1:9000"))
 
 	// Simulate a client which writes the protocol header, then a Leader
 	// request and finally drops before reading the response.
@@ -1038,8 +959,7 @@ func TestProxy_Error(t *testing.T) {
 // If the given context is cancelled before initial tasks are completed, an
 // error is returned.
 func TestReady_Cancel(t *testing.T) {
-	app, cleanup := newApp(t, app.WithAddress("127.0.0.1:9002"), app.WithCluster([]string{"127.0.0.1:9001"}))
-	defer cleanup()
+	app := newApp(t, app.WithAddress("127.0.0.1:9002"), app.WithCluster([]string{"127.0.0.1:9001"}))
 
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
@@ -1049,19 +969,25 @@ func TestReady_Cancel(t *testing.T) {
 	assert.Equal(t, ctx.Err(), err)
 }
 
-func newApp(t *testing.T, options ...app.Option) (*app.App, func()) {
+type testApp struct {
+	*app.App
+	closeOnce sync.Once
+}
+
+func (a *testApp) Close() error {
+	var err error
+	a.closeOnce.Do(func() {
+		err = a.App.Close()
+	})
+	return err
+}
+
+func newApp(t *testing.T, options ...app.Option) *testApp {
 	t.Helper()
 
-	dir, dirCleanup := newDir(t)
+	dir := t.TempDir()
 
-	app, appCleanup := newAppWithDir(t, dir, options...)
-
-	cleanup := func() {
-		appCleanup()
-		dirCleanup()
-	}
-
-	return app, cleanup
+	return newAppWithDir(t, dir, options...)
 }
 
 // TestExternalConn creates a 3-member cluster using external http connections
@@ -1109,16 +1035,13 @@ func TestExternalConnWithTCP(t *testing.T) {
 	go http.ListenAndServe(externalAddr2, newHandler(acceptCh2))
 	go http.ListenAndServe(externalAddr3, newHandler(acceptCh3))
 
-	app1, cleanup := newAppWithNoTLS(t, app.WithAddress(externalAddr1), app.WithExternalConn(dialFunc, acceptCh1))
-	defer cleanup()
+	app1 := newAppWithNoTLS(t, app.WithAddress(externalAddr1), app.WithExternalConn(dialFunc, acceptCh1))
 
-	app2, cleanup := newAppWithNoTLS(t, app.WithAddress(externalAddr2), app.WithExternalConn(dialFunc, acceptCh2), app.WithCluster([]string{externalAddr1}))
-	defer cleanup()
+	app2 := newAppWithNoTLS(t, app.WithAddress(externalAddr2), app.WithExternalConn(dialFunc, acceptCh2), app.WithCluster([]string{externalAddr1}))
 
 	require.NoError(t, app2.Ready(context.Background()))
 
-	app3, cleanup := newAppWithNoTLS(t, app.WithAddress(externalAddr3), app.WithExternalConn(dialFunc, acceptCh3), app.WithCluster([]string{externalAddr1}))
-	defer cleanup()
+	app3 := newAppWithNoTLS(t, app.WithAddress(externalAddr3), app.WithExternalConn(dialFunc, acceptCh3), app.WithCluster([]string{externalAddr1}))
 
 	require.NoError(t, app3.Ready(context.Background()))
 
@@ -1165,16 +1088,13 @@ func TestExternalConnWithPipe(t *testing.T) {
 		return client, nil
 	}
 
-	app1, cleanup := newAppWithNoTLS(t, app.WithAddress(externalAddr1), app.WithExternalConn(dialFunc, acceptCh1))
-	defer cleanup()
+	app1 := newAppWithNoTLS(t, app.WithAddress(externalAddr1), app.WithExternalConn(dialFunc, acceptCh1))
 
-	app2, cleanup := newAppWithNoTLS(t, app.WithAddress(externalAddr2), app.WithExternalConn(dialFunc, acceptCh2), app.WithCluster([]string{externalAddr1}))
-	defer cleanup()
+	app2 := newAppWithNoTLS(t, app.WithAddress(externalAddr2), app.WithExternalConn(dialFunc, acceptCh2), app.WithCluster([]string{externalAddr1}))
 
 	require.NoError(t, app2.Ready(context.Background()))
 
-	app3, cleanup := newAppWithNoTLS(t, app.WithAddress(externalAddr3), app.WithExternalConn(dialFunc, acceptCh3), app.WithCluster([]string{externalAddr1}))
-	defer cleanup()
+	app3 := newAppWithNoTLS(t, app.WithAddress(externalAddr3), app.WithExternalConn(dialFunc, acceptCh3), app.WithCluster([]string{externalAddr1}))
 
 	require.NoError(t, app3.Ready(context.Background()))
 
@@ -1198,32 +1118,28 @@ func TestExternalConnWithPipe(t *testing.T) {
 
 func TestParallelNewApp(t *testing.T) {
 	t.Parallel()
-	for i := 0; i < 100; i++ {
-		i := i
+	for i := range 100 {
 		t.Run(fmt.Sprintf("run-%d", i), func(tt *testing.T) {
 			tt.Parallel()
-			// TODO: switch this to tt.TempDir when we switch to
-			tmpDir := filepath.Join(os.TempDir(), strings.ReplaceAll(tt.Name(), "/", "-"))
-			require.NoError(tt, os.MkdirAll(tmpDir, 0700))
+			tmpDir := tt.TempDir()
 			dqApp, err := app.New(tmpDir,
 				app.WithAddress(fmt.Sprintf("127.0.0.1:%d", 10200+i)),
 			)
 			require.NoError(tt, err)
-			defer func() {
+			tt.Cleanup(func() {
 				_ = dqApp.Close()
-				_ = os.RemoveAll(tmpDir)
-			}()
+			})
 		})
 	}
 }
 
-func newAppWithDir(t *testing.T, dir string, options ...app.Option) (*app.App, func()) {
+func newAppWithDir(t *testing.T, dir string, options ...app.Option) *testApp {
 	t.Helper()
 
 	appIndex++
 
 	index := appIndex
-	log := func(l client.LogLevel, format string, a ...interface{}) {
+	log := func(l client.LogLevel, format string, a ...any) {
 		format = fmt.Sprintf("%s - %d: %s: %s", time.Now().Format("15:04:01.000"), index, l.String(), format)
 		t.Logf(format, a...)
 	}
@@ -1231,39 +1147,40 @@ func newAppWithDir(t *testing.T, dir string, options ...app.Option) (*app.App, f
 	cert, pool := loadCert(t)
 	options = append(options, app.WithLogFunc(log), app.WithTLS(app.SimpleTLSConfig(cert, pool)))
 
-	app, err := app.New(dir, options...)
+	a, err := app.New(dir, options...)
 	require.NoError(t, err)
 
-	cleanup := func() {
-		require.NoError(t, app.Close())
-	}
+	ta := &testApp{App: a}
+	t.Cleanup(func() {
+		require.NoError(t, ta.Close())
+	})
 
-	return app, cleanup
+	return ta
 }
 
-func newAppWithNoTLS(t *testing.T, options ...app.Option) (*app.App, func()) {
+func newAppWithNoTLS(t *testing.T, options ...app.Option) *testApp {
 	t.Helper()
-	dir, dirCleanup := newDir(t)
+	dir := t.TempDir()
 
 	appIndex++
 
 	index := appIndex
-	log := func(l client.LogLevel, format string, a ...interface{}) {
+	log := func(l client.LogLevel, format string, a ...any) {
 		format = fmt.Sprintf("%s - %d: %s: %s", time.Now().Format("15:04:01.000"), index, l.String(), format)
 		t.Logf(format, a...)
 	}
 
 	options = append(options, app.WithLogFunc(log))
 
-	app, err := app.New(dir, options...)
+	a, err := app.New(dir, options...)
 	require.NoError(t, err)
 
-	cleanup := func() {
-		require.NoError(t, app.Close())
-		dirCleanup()
-	}
+	ta := &testApp{App: a}
+	t.Cleanup(func() {
+		require.NoError(t, ta.Close())
+	})
 
-	return app, cleanup
+	return ta
 }
 
 // Loads the test TLS certificates.
@@ -1276,7 +1193,7 @@ func loadCert(t *testing.T) (tls.Certificate, *x509.CertPool) {
 	keypair, err := tls.LoadX509KeyPair(crt, key)
 	require.NoError(t, err)
 
-	data, err := ioutil.ReadFile(crt)
+	data, err := os.ReadFile(crt)
 	require.NoError(t, err)
 
 	pool := x509.NewCertPool()
@@ -1289,23 +1206,8 @@ func loadCert(t *testing.T) (tls.Certificate, *x509.CertPool) {
 
 var appIndex int
 
-// Return a new temporary directory.
-func newDir(t *testing.T) (string, func()) {
-	t.Helper()
-
-	dir, err := ioutil.TempDir("", "dqlite-app-test-")
-	assert.NoError(t, err)
-
-	cleanup := func() {
-		os.RemoveAll(dir)
-	}
-
-	return dir, cleanup
-}
-
 func Test_TxRowsAffected(t *testing.T) {
-	app, cleanup := newAppWithNoTLS(t, app.WithAddress("127.0.0.1:9001"))
-	defer cleanup()
+	app := newAppWithNoTLS(t, app.WithAddress("127.0.0.1:9001"))
 
 	err := app.Ready(context.Background())
 	require.NoError(t, err)
