@@ -6,7 +6,7 @@ import (
 	"sync"
 
 	"github.com/google/renameio"
-	"gopkg.in/yaml.v2"
+	"go.yaml.in/yaml/v3"
 
 	"github.com/canonical/go-dqlite/v3/internal/protocol"
 )
