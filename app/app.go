@@ -539,13 +539,11 @@ func (a *App) proxy() {
 			client.Close()
 			continue
 		}
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			if err := proxy(ctx, client, server, a.tls.Listen); err != nil {
 				a.error("proxy: %v", err)
 			}
-		}()
+		})
 	}
 }
 
