@@ -6,15 +6,15 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
-	"io/ioutil"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"text/tabwriter"
 
-	"github.com/canonical/go-dqlite"
-	"github.com/canonical/go-dqlite/client"
-	"github.com/canonical/go-dqlite/driver"
+	"github.com/canonical/go-dqlite/v3"
+	"github.com/canonical/go-dqlite/v3/client"
+	"github.com/canonical/go-dqlite/v3/driver"
 )
 
 // Shell can be used to implement interactive prompts for inspecting a dqlite
@@ -66,9 +66,9 @@ func New(database string, store client.NodeStore, options ...Option) (*Shell, er
 func (s *Shell) Process(ctx context.Context, line string) (string, error) {
 	switch line {
 	case ".cluster":
-		return s.processCluster(ctx, line)
+		return s.processCluster(ctx)
 	case ".leader":
-		return s.processLeader(ctx, line)
+		return s.processLeader(ctx)
 	case ".help":
 		return s.processHelp(), nil
 	}
@@ -105,7 +105,7 @@ Enter a SQL statement to execute it, or one of the following built-in commands:
 `[1:]
 }
 
-func (s *Shell) processCluster(ctx context.Context, line string) (string, error) {
+func (s *Shell) processCluster(ctx context.Context) (string, error) {
 	cli, err := client.FindLeader(ctx, s.store, client.WithDialFunc(s.dial))
 	if err != nil {
 		return "", err
@@ -130,13 +130,13 @@ func (s *Shell) processCluster(ctx context.Context, line string) (string, error)
 		}
 		var indented bytes.Buffer
 		json.Indent(&indented, data, "", "\t")
-		result = string(indented.Bytes())
+		result = indented.String()
 	}
 
 	return result, nil
 }
 
-func (s *Shell) processLeader(ctx context.Context, line string) (string, error) {
+func (s *Shell) processLeader(ctx context.Context) (string, error) {
 	cli, err := client.FindLeader(ctx, s.store, client.WithDialFunc(s.dial))
 	if err != nil {
 		return "", err
@@ -204,7 +204,7 @@ func (s *Shell) processDescribe(ctx context.Context, line string) (string, error
 		}
 		var indented bytes.Buffer
 		json.Indent(&indented, data, "", "\t")
-		result = string(indented.Bytes())
+		result = indented.String()
 	}
 
 	return result, nil
@@ -237,7 +237,7 @@ func (s *Shell) processDump(ctx context.Context, line string) (string, error) {
 
 	for _, file := range files {
 		path := filepath.Join(dir, file.Name)
-		err := ioutil.WriteFile(path, file.Data, 0600)
+		err := os.WriteFile(path, file.Data, 0600)
 		if err != nil {
 			return "NOK", fmt.Errorf("WriteFile failed on path %s", path)
 		}
@@ -249,6 +249,7 @@ func (s *Shell) processDump(ctx context.Context, line string) (string, error) {
 func (s *Shell) processReconfigure(ctx context.Context, line string) (string, error) {
 	parts := strings.Split(line, " ")
 	if len(parts) != 3 {
+		//lint:ignore ST1005 intentional long prosy error message
 		return "NOK", fmt.Errorf("bad command format, should be: .reconfigure <dir> <clusteryaml>\n" +
 			"Args:\n" +
 			"\tdir - Directory of node with up to date data\n" +
@@ -340,9 +341,15 @@ func (s *Shell) processQuery(ctx context.Context, line string) (string, error) {
 	n := len(columns)
 
 	var sb strings.Builder
+	writer := tabwriter.NewWriter(&sb, 0, 8, 1, '\t', 0)
+	for _, col := range columns {
+		fmt.Fprintf(writer, "%s\t", col)
+	}
+	fmt.Fprintln(writer)
+
 	for rows.Next() {
-		row := make([]interface{}, n)
-		rowPointers := make([]interface{}, n)
+		row := make([]any, n)
+		rowPointers := make([]any, n)
 		for i := range row {
 			rowPointers[i] = &row[i]
 		}
@@ -355,14 +362,10 @@ func (s *Shell) processQuery(ctx context.Context, line string) (string, error) {
 			return "", err
 		}
 
-		for i, column := range row {
-			if i == 0 {
-				fmt.Fprintf(&sb, "%v", column)
-			} else {
-				fmt.Fprintf(&sb, "|%v", column)
-			}
+		for _, column := range row {
+			fmt.Fprintf(writer, "%v\t", column)
 		}
-		sb.WriteByte('\n')
+		fmt.Fprintln(writer)
 	}
 
 	if err := rows.Err(); err != nil {
@@ -377,26 +380,9 @@ func (s *Shell) processQuery(ctx context.Context, line string) (string, error) {
 		return "", fmt.Errorf("commit: %w", err)
 	}
 
+	if err := writer.Flush(); err != nil {
+		return "", fmt.Errorf("flush: %w", err)
+	}
+
 	return strings.TrimRight(sb.String(), "\n"), nil
-}
-
-func (s *Shell) processExec(ctx context.Context, line string) error {
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-
-	if _, err := tx.Exec(line); err != nil {
-		err = fmt.Errorf("exec: %w", err)
-		if rbErr := tx.Rollback(); rbErr != nil {
-			return fmt.Errorf("unable to rollback: %v", err)
-		}
-		return err
-	}
-
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("commit: %w", err)
-	}
-
-	return nil
 }

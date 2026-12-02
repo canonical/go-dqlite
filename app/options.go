@@ -8,8 +8,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/canonical/go-dqlite"
-	"github.com/canonical/go-dqlite/client"
+	"github.com/canonical/go-dqlite/v3"
+	"github.com/canonical/go-dqlite/v3/client"
+	"github.com/canonical/go-dqlite/v3/internal/protocol"
 )
 
 // Option can be used to tweak app parameters.
@@ -139,6 +140,15 @@ func WithRolesAdjustmentFrequency(frequency time.Duration) Option {
 	}
 }
 
+// WithRolesAdjustmentHook will be run each time the roles are adjusted, as
+// controlled by WithRolesAdjustmentFrequency. Provides the current raft leader information
+// as well as the most up to date list of cluster members and their roles.
+func WithRolesAdjustmentHook(hook func(leader client.NodeInfo, cluster []client.NodeInfo) error) Option {
+	return func(o *options) {
+		o.OnRolesAdjustment = hook
+	}
+}
+
 // WithLogFunc sets a custom log function.
 func WithLogFunc(log client.LogFunc) Option {
 	return func(options *options) {
@@ -171,6 +181,17 @@ func WithNetworkLatency(latency time.Duration) Option {
 	}
 }
 
+// WithConcurrentLeaderConns is the maximum number of concurrent connections
+// to other cluster members that will be attempted while searching for the dqlite leader.
+// It takes a pointer to an integer so that the value can be dynamically modified based on cluster health.
+//
+// The default is 10 connections to other cluster members.
+func WithConcurrentLeaderConns(maxConns *int64) Option {
+	return func(o *options) {
+		o.ConcurrentLeaderConns = maxConns
+	}
+}
+
 // WithSnapshotParams sets the raft snapshot parameters.
 func WithSnapshotParams(params dqlite.SnapshotParams) Option {
 	return func(options *options) {
@@ -178,11 +199,16 @@ func WithSnapshotParams(params dqlite.SnapshotParams) Option {
 	}
 }
 
+// WithBlockSize sets the raft block size.
+func WithBlockSize(size uint) Option {
+	return func(options *options) {
+		options.BlockSize = size
+	}
+}
+
 // WithDiskMode enables or disables disk-mode.
-// WARNING: This is experimental API, use with caution
-// and prepare for data loss.
-// UNSTABLE: Behavior can change in future.
-// NOT RECOMMENDED for production use-cases, use at own risk.
+// DEPRECATED: this API will always fail on dqlite 1.18.3+ as support for
+// disk mode has been dropped.
 func WithDiskMode(disk bool) Option {
 	return func(options *options) {
 		options.DiskMode = disk
@@ -200,6 +226,20 @@ func WithDiskMode(disk bool) Option {
 func WithAutoRecovery(recovery bool) Option {
 	return func(options *options) {
 		options.AutoRecovery = recovery
+	}
+}
+
+// WithBusyTimeout sets the timeout for how long a database operation will
+// wait for a lock to be released before returning an error (SQLITE_BUSY),
+// that is the amount of time a writer will wait for others to finish writing
+// on the same database.
+//
+// Readers never wait writers nor readers.
+//
+// The default behavior is to fail immediately.
+func WithBusyTimeout(timeout time.Duration) Option {
+	return func(options *options) {
+		options.BusyTimeout = timeout
 	}
 }
 
@@ -223,24 +263,31 @@ type options struct {
 	Voters                   int
 	StandBys                 int
 	RolesAdjustmentFrequency time.Duration
+	OnRolesAdjustment        func(client.NodeInfo, []client.NodeInfo) error
 	FailureDomain            uint64
 	NetworkLatency           time.Duration
+	BusyTimeout              time.Duration
+	ConcurrentLeaderConns    *int64
 	UnixSocket               string
 	SnapshotParams           dqlite.SnapshotParams
 	DiskMode                 bool
 	AutoRecovery             bool
+	BlockSize                uint
 }
 
 // Create a options object with sane defaults.
 func defaultOptions() *options {
+	maxConns := protocol.MaxConcurrentLeaderConns
 	return &options{
 		Log:                      defaultLogFunc,
 		Tracing:                  client.LogNone,
 		Voters:                   3,
 		StandBys:                 3,
 		RolesAdjustmentFrequency: 30 * time.Second,
+		OnRolesAdjustment:        func(client.NodeInfo, []client.NodeInfo) error { return nil },
 		DiskMode:                 false, // Be explicit about not enabling disk-mode by default.
 		AutoRecovery:             true,
+		ConcurrentLeaderConns:    &maxConns,
 	}
 }
 
@@ -251,18 +298,18 @@ func isLoopback(iface *net.Interface) bool {
 // see https://stackoverflow.com/a/48519490/3613657
 // Valid IPv4 notations:
 //
-//    "192.168.0.1": basic
-//    "192.168.0.1:80": with port info
+//	"192.168.0.1": basic
+//	"192.168.0.1:80": with port info
 //
 // Valid IPv6 notations:
 //
-//    "::FFFF:C0A8:1": basic
-//    "::FFFF:C0A8:0001": leading zeros
-//    "0000:0000:0000:0000:0000:FFFF:C0A8:1": double colon expanded
-//    "::FFFF:C0A8:1%1": with zone info
-//    "::FFFF:192.168.0.1": IPv4 literal
-//    "[::FFFF:C0A8:1]:80": with port info
-//    "[::FFFF:C0A8:1%1]:80": with zone and port info
+//	"::FFFF:C0A8:1": basic
+//	"::FFFF:C0A8:0001": leading zeros
+//	"0000:0000:0000:0000:0000:FFFF:C0A8:1": double colon expanded
+//	"::FFFF:C0A8:1%1": with zone info
+//	"::FFFF:192.168.0.1": IPv4 literal
+//	"[::FFFF:C0A8:1]:80": with port info
+//	"[::FFFF:C0A8:1%1]:80": with zone and port info
 func isIpV4(ip string) bool {
 	return strings.Count(ip, ":") < 2
 }
@@ -298,11 +345,11 @@ func defaultAddress() (addr string, err error) {
 	return "", fmt.Errorf("no suitable net.Interface found: %v", err)
 }
 
-func defaultLogFunc(l client.LogLevel, format string, a ...interface{}) {
+func defaultLogFunc(l client.LogLevel, format string, a ...any) {
 	// Log only error messages
 	if l != client.LogError {
 		return
 	}
 	msg := fmt.Sprintf("["+l.String()+"]"+" dqlite: "+format, a...)
-	log.Printf(msg)
+	log.Printf("%s", msg)
 }

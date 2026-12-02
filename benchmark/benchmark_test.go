@@ -3,13 +3,12 @@ package benchmark_test
 import (
 	"context"
 	"database/sql"
-	"io/ioutil"
 	"os"
 	"testing"
 	"time"
 
-	"github.com/canonical/go-dqlite/app"
-	"github.com/canonical/go-dqlite/benchmark"
+	"github.com/canonical/go-dqlite/v3/app"
+	"github.com/canonical/go-dqlite/v3/benchmark"
 	"github.com/stretchr/testify/require"
 )
 
@@ -19,32 +18,34 @@ const (
 	addr3 = "127.0.0.1:9013"
 )
 
-func bmSetup(t *testing.T, addr string, join []string) (string, *app.App, *sql.DB, func()) {
+func bmSetup(t *testing.T, addr string, join []string) (string, *app.App, *sql.DB) {
 	t.Helper()
 
-	dir, err := ioutil.TempDir("", "dqlite-app-test-")
+	dir := t.TempDir()
+
+	a, err := app.New(dir, app.WithAddress(addr), app.WithCluster(join))
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		require.NoError(t, a.Close())
+	})
+
+	readyCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	err = a.Ready(readyCtx)
 	require.NoError(t, err)
 
-	app, err := app.New(dir, app.WithAddress(addr), app.WithCluster(join))
+	db, err := a.Open(context.Background(), "benchmark")
 	require.NoError(t, err)
+	t.Cleanup(func() {
+		require.NoError(t, db.Close())
+	})
 
-	readyCtx, cancel := context.WithTimeout(context.Background(), time.Duration(3)*time.Second)
-	err = app.Ready(readyCtx)
-	require.NoError(t, err)
-
-	db, err := app.Open(context.Background(), "benchmark")
-	require.NoError(t, err)
-
-	cleanups := func() {
-		os.RemoveAll(dir)
-		cancel()
-	}
-	return dir, app, db, cleanups
+	return dir, a, db
 }
 
-func bmRun(t *testing.T, bm *benchmark.Benchmark, app *app.App, db *sql.DB) {
-	defer db.Close()
-	defer app.Close()
+func bmRun(t *testing.T, bm *benchmark.Benchmark) {
+	t.Helper()
+
 	ch := make(chan os.Signal)
 
 	err := bm.Run(ch)
@@ -53,8 +54,7 @@ func bmRun(t *testing.T, bm *benchmark.Benchmark, app *app.App, db *sql.DB) {
 
 // Create a Benchmark with default values.
 func TestNew_Default(t *testing.T) {
-	dir, app, db, cleanup := bmSetup(t, addr1, nil)
-	defer cleanup()
+	dir, app, db := bmSetup(t, addr1, nil)
 
 	bm, err := benchmark.New(
 		app,
@@ -64,13 +64,12 @@ func TestNew_Default(t *testing.T) {
 		benchmark.WithDuration(1))
 	require.NoError(t, err)
 
-	bmRun(t, bm, app, db)
+	bmRun(t, bm)
 }
 
 // Create a Benchmark with a kvReadWriteWorkload.
 func TestNew_KvReadWrite(t *testing.T) {
-	dir, app, db, cleanup := bmSetup(t, addr1, nil)
-	defer cleanup()
+	dir, app, db := bmSetup(t, addr1, nil)
 
 	bm, err := benchmark.New(
 		app,
@@ -81,17 +80,14 @@ func TestNew_KvReadWrite(t *testing.T) {
 		benchmark.WithWorkload("KvReadWrite"))
 	require.NoError(t, err)
 
-	bmRun(t, bm, app, db)
+	bmRun(t, bm)
 }
 
 // Create a clustered Benchmark.
 func TestNew_ClusteredKvReadWrite(t *testing.T) {
-	dir, app, db, cleanup := bmSetup(t, addr1, nil)
-	_, _, _, cleanup2 := bmSetup(t, addr2, []string{addr1})
-	_, _, _, cleanup3 := bmSetup(t, addr3, []string{addr1})
-	defer cleanup()
-	defer cleanup2()
-	defer cleanup3()
+	dir, app, db := bmSetup(t, addr1, nil)
+	bmSetup(t, addr2, []string{addr1})
+	bmSetup(t, addr3, []string{addr1})
 
 	bm, err := benchmark.New(
 		app,
@@ -101,15 +97,12 @@ func TestNew_ClusteredKvReadWrite(t *testing.T) {
 		benchmark.WithDuration(2))
 	require.NoError(t, err)
 
-	bmRun(t, bm, app, db)
+	bmRun(t, bm)
 }
 
 // Create a clustered Benchmark that times out waiting for the cluster to form.
 func TestNew_ClusteredTimeout(t *testing.T) {
-	dir, app, db, cleanup := bmSetup(t, addr1, nil)
-	defer cleanup()
-	defer db.Close()
-	defer app.Close()
+	dir, app, db := bmSetup(t, addr1, nil)
 
 	bm, err := benchmark.New(
 		app,

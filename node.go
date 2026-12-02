@@ -4,14 +4,13 @@ import (
 	"context"
 	"time"
 
-	"github.com/canonical/go-dqlite/client"
-	"github.com/canonical/go-dqlite/internal/bindings"
+	"github.com/canonical/go-dqlite/v3/client"
+	"github.com/canonical/go-dqlite/v3/internal/bindings"
 	"github.com/pkg/errors"
 )
 
 // Node runs a dqlite node.
 type Node struct {
-	log         client.LogFunc // Logger
 	server      *bindings.Node // Low-level C implementation
 	acceptCh    chan error     // Receives connection handling errors
 	id          uint64
@@ -23,13 +22,24 @@ type Node struct {
 // NodeInfo is a convenience alias for client.NodeInfo.
 type NodeInfo = client.NodeInfo
 
+type TrailingStrategy = bindings.TrailingStrategy
+
+const (
+	TrailingStrategyStatic  = bindings.TrailingStrategyStatic
+	TrailingStrategyDynamic = bindings.TrailingStrategyDynamic
+)
+
 // SnapshotParams exposes bindings.SnapshotParams. Used for setting dqlite's
 // snapshot parameters.
 // SnapshotParams.Threshold controls after how many raft log entries a snapshot is
 // taken. The higher this number, the lower the frequency of the snapshots.
 // SnapshotParams.Trailing controls how many raft log entries are retained after
 // taking a snapshot.
-type SnapshotParams = bindings.SnapshotParams
+type SnapshotParams struct {
+	Threshold uint64
+	Trailing  uint64
+	Strategy  TrailingStrategy
+}
 
 // Option can be used to tweak node parameters.
 type Option func(*options)
@@ -65,15 +75,24 @@ func WithFailureDomain(code uint64) Option {
 // WithSnapshotParams sets the snapshot parameters of the node.
 func WithSnapshotParams(params SnapshotParams) Option {
 	return func(options *options) {
-		options.SnapshotParams = params
+		options.SnapshotParams = bindings.SnapshotParams{
+			Threshold: params.Threshold,
+			Trailing:  params.Trailing,
+			Strategy:  params.Strategy,
+		}
+	}
+}
+
+// WithBlockSize sets the block size of the node.
+func WithBlockSize(size uint) Option {
+	return func(options *options) {
+		options.BlockSize = size
 	}
 }
 
 // WithDiskMode enables dqlite disk-mode on the node.
-// WARNING: This is experimental API, use with caution
-// and prepare for data loss.
-// UNSTABLE: Behavior can change in future.
-// NOT RECOMMENDED for production use-cases, use at own risk.
+// DEPRECATED: this API will always fail on dqlite 1.18.3+ as support for
+// disk mode has been dropped.
 func WithDiskMode(disk bool) Option {
 	return func(options *options) {
 		options.DiskMode = disk
@@ -91,6 +110,20 @@ func WithDiskMode(disk bool) Option {
 func WithAutoRecovery(recovery bool) Option {
 	return func(options *options) {
 		options.AutoRecovery = recovery
+	}
+}
+
+// WithBusyTimeout sets the timeout for how long a database operation will
+// wait for a lock to be released before returning an error (SQLITE_BUSY),
+// that is the amount of time a writer will wait for others to finish writing
+// on the same database.
+//
+// Readers never wait writers nor readers.
+//
+// The default behavior is to fail immediately.
+func WithBusyTimeout(msecs int64) Option {
+	return func(options *options) {
+		options.BusyTimeout = uint64(msecs)
 	}
 }
 
@@ -145,9 +178,23 @@ func New(id uint64, address string, dir string, options ...Option) (*Node, error
 			return nil, err
 		}
 	}
-	if err := server.SetAutoRecovery(o.AutoRecovery); err != nil {
-		cancel()
-		return nil, err
+	if !o.AutoRecovery {
+		if err := server.SetAutoRecovery(false); err != nil {
+			cancel()
+			return nil, err
+		}
+	}
+	if o.BusyTimeout != 0 {
+		if err := server.SetBusyTimeout(o.BusyTimeout); err != nil {
+			cancel()
+			return nil, err
+		}
+	}
+	if o.BlockSize != 0 {
+		if err := server.SetBlockSize(o.BlockSize); err != nil {
+			cancel()
+			return nil, err
+		}
 	}
 
 	s := &Node{
@@ -174,7 +221,7 @@ func (s *Node) Start() error {
 
 // Recover a node by forcing a new cluster configuration.
 //
-// DEPRECATED: Use ReconfigureMembership instead, which does not require
+// Deprecated: use ReconfigureMembershipExt instead, which does not require
 // instantiating a new Node object.
 func (s *Node) Recover(cluster []NodeInfo) error {
 	return s.server.Recover(cluster)
@@ -186,10 +233,12 @@ type options struct {
 	DialFunc       client.DialFunc
 	BindAddress    string
 	NetworkLatency uint64
+	BusyTimeout    uint64
 	FailureDomain  uint64
 	SnapshotParams bindings.SnapshotParams
 	DiskMode       bool
 	AutoRecovery   bool
+	BlockSize      uint
 }
 
 // Close the server, releasing all resources it created.
@@ -215,11 +264,11 @@ func GenerateID(address string) uint64 {
 	return bindings.GenerateID(address)
 }
 
-// ReconfigureMembership can be used to recover a cluster whose majority of
-// nodes have died, and therefore has become unavailable.
+// ReconfigureMembership forces a new cluster configuration.
 //
-// It forces appending a new configuration to the raft log stored in the given
-// directory, effectively replacing the current configuration.
+// Deprecated: this function ignores the provided node roles and makes every
+// node in the new configuration a voter. Use ReconfigureMembershipExt, which
+// respects the provided roles.
 func ReconfigureMembership(dir string, cluster []NodeInfo) error {
 	server, err := bindings.NewNode(context.Background(), 1, "1", dir)
 	if err != nil {
@@ -229,14 +278,25 @@ func ReconfigureMembership(dir string, cluster []NodeInfo) error {
 	return server.Recover(cluster)
 }
 
-// ReconfigureMembershipExt can be used to recover a cluster whose majority of
-// nodes have died, and therefore has become unavailable.
+// ReconfigureMembershipExt forces a new cluster configuration.
 //
-// It forces appending a new configuration to the raft log stored in the given
-// directory, effectively replacing the current configuration.
-// In comparision with ReconfigureMembership, this function takes the node role
-// into account and makes use of a dqlite API that supports extending the
-// NodeInfo struct.
+// This function is useful to revive a cluster that can't achieve quorum in its
+// old configuration because some nodes can't be brought online. Forcing a new
+// configuration is unsafe, and you should follow these steps to avoid data
+// loss and inconsistency:
+//
+//  1. Make sure no dqlite node in the cluster is running.
+//  2. Identify all dqlite nodes that have survived and that you want to be part
+//     of the recovered cluster. Call this the "new member list".
+//  3. Call ReadLastEntryInfo on each node in the member list, and find which
+//     node has the most recent entry according to LastEntryInfo.Before. Call this
+//     the "template node".
+//  4. Invoke ReconfigureMembershipExt exactly one time, on the template node.
+//     The arguments are the data directory of the template node and the new
+//     member list.
+//  5. Copy the data directory of the template node to all other nodes in the
+//     new member list, replacing their previous data directories.
+//  6. Restart all nodes in the new member list.
 func ReconfigureMembershipExt(dir string, cluster []NodeInfo) error {
 	server, err := bindings.NewNode(context.Background(), 1, "1", dir)
 	if err != nil {
@@ -246,11 +306,53 @@ func ReconfigureMembershipExt(dir string, cluster []NodeInfo) error {
 	return server.RecoverExt(cluster)
 }
 
+// LastEntryInfo holds information about the last entry in the persistent raft
+// log of a node.
+//
+// The zero value is not a valid entry description, and can be used as a
+// sentinel.
+type LastEntryInfo struct {
+	Term, Index uint64
+}
+
+// Before tells whether the entry described by the receiver is strictly less
+// recent than another entry.
+//
+// Entry A is less recent than entry B when A has a lower term number, or
+// when A and B have the same term number and A has a lower index.
+func (lhs LastEntryInfo) Before(rhs LastEntryInfo) bool {
+	return lhs.Term < rhs.Term || (lhs.Term == rhs.Term && lhs.Index < rhs.Index)
+}
+
+// ReadLastEntryInfo reads information about the last entry in the raft
+// persistent log from a node's data directory.
+//
+// This is intended to be used during the cluster recovery process, see
+// ReconfigureMembershipExt. The node must not be running.
+//
+// This is a non-destructive operation, but is not read-only, since it has the
+// side effect of renaming raft open segment files to closed segment files.
+func ReadLastEntryInfo(dir string) (LastEntryInfo, error) {
+	node, err := bindings.NewNode(context.Background(), 1, "1", dir)
+	if err != nil {
+		return LastEntryInfo{}, err
+	}
+	defer node.Close()
+	if err = node.SetAutoRecovery(false); err != nil {
+		return LastEntryInfo{}, err
+	}
+	index, term, err := node.DescribeLastEntry()
+	if err != nil {
+		return LastEntryInfo{}, err
+	}
+	return LastEntryInfo{term, index}, nil
+}
+
 // Create a options object with sane defaults.
 func defaultOptions() *options {
 	return &options{
-		DialFunc: client.DefaultDialFunc,
-		DiskMode: false, // Be explicit about not enabling disk-mode by default.
+		DialFunc:     client.DefaultDialFunc,
+		DiskMode:     false, // Be explicit about not enabling disk-mode by default.
 		AutoRecovery: true,
 	}
 }

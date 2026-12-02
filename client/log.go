@@ -1,7 +1,7 @@
 package client
 
 import (
-	"github.com/canonical/go-dqlite/logging"
+	"github.com/canonical/go-dqlite/v3/logging"
 )
 
 // LogFunc is a function that can be used for logging.
@@ -20,4 +20,4 @@ const (
 )
 
 // DefaultLogFunc doesn't emit any message.
-func DefaultLogFunc(l LogLevel, format string, a ...interface{}) {}
+func DefaultLogFunc(l LogLevel, format string, a ...any) {}

@@ -2,14 +2,13 @@ package client
 
 import (
 	"context"
-	"io/ioutil"
 	"os"
 	"sync"
 
 	"github.com/google/renameio"
 	"gopkg.in/yaml.v3"
 
-	"github.com/canonical/go-dqlite/internal/protocol"
+	"github.com/canonical/go-dqlite/v3/internal/protocol"
 )
 
 // NodeStore is used by a dqlite client to get an initial list of candidate
@@ -45,7 +44,7 @@ func NewYamlNodeStore(path string) (*YamlNodeStore, error) {
 			return nil, err
 		}
 	} else {
-		data, err := ioutil.ReadFile(path)
+		data, err := os.ReadFile(path)
 		if err != nil {
 			return nil, err
 		}

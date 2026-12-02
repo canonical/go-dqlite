@@ -5,7 +5,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"fmt"
-	"io/ioutil"
+	"io"
 	"log"
 	"net"
 	"net/http"
@@ -14,8 +14,8 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/canonical/go-dqlite/app"
-	"github.com/canonical/go-dqlite/client"
+	"github.com/canonical/go-dqlite/v3/app"
+	"github.com/canonical/go-dqlite/v3/client"
 	"github.com/pkg/errors"
 	"github.com/spf13/cobra"
 	"golang.org/x/sys/unix"
@@ -42,15 +42,19 @@ Complete documentation is available at https://github.com/canonical/go-dqlite`,
 			if err := os.MkdirAll(dir, 0755); err != nil {
 				return errors.Wrapf(err, "can't create %s", dir)
 			}
-			logFunc := func(l client.LogLevel, format string, a ...interface{}) {
+			logFunc := func(l client.LogLevel, format string, a ...any) {
 				if !verbose {
 					return
 				}
 				log.Printf(fmt.Sprintf("%s: %s: %s\n", api, l.String(), format), a...)
 			}
 
-			options := []app.Option{app.WithAddress(db), app.WithCluster(*join), app.WithLogFunc(logFunc),
-				app.WithDiskMode(diskMode)}
+			options := []app.Option{
+				app.WithAddress(db),
+				app.WithCluster(*join),
+				app.WithLogFunc(logFunc),
+				app.WithDiskMode(diskMode),
+			}
 
 			// Set TLS options
 			if (crt != "" && key == "") || (key != "" && crt == "") {
@@ -61,7 +65,7 @@ Complete documentation is available at https://github.com/canonical/go-dqlite`,
 				if err != nil {
 					return err
 				}
-				data, err := ioutil.ReadFile(crt)
+				data, err := os.ReadFile(crt)
 				if err != nil {
 					return err
 				}
@@ -93,24 +97,24 @@ Complete documentation is available at https://github.com/canonical/go-dqlite`,
 			http.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 				key := strings.TrimLeft(r.URL.Path, "/")
 				result := ""
+				err = nil
 				switch r.Method {
 				case "GET":
 					row := db.QueryRow(query, key)
-					if err := row.Scan(&result); err != nil {
-						result = fmt.Sprintf("Error: %s", err.Error())
-					}
-					break
+					err = row.Scan(&result)
 				case "PUT":
 					result = "done"
-					value, _ := ioutil.ReadAll(r.Body)
-					if _, err := db.Exec(update, key, string(value[:])); err != nil {
-						result = fmt.Sprintf("Error: %s", err.Error())
-					}
+					value, _ := io.ReadAll(r.Body)
+					_, err = db.Exec(update, key, string(value[:]))
 				default:
-					result = fmt.Sprintf("Error: unsupported method %q", r.Method)
+					err = fmt.Errorf("unsupported method")
 
 				}
-				fmt.Fprintf(w, "%s\n", result)
+				if err == nil {
+					fmt.Fprint(w, result)
+				} else {
+					http.Error(w, err.Error(), 500)
+				}
 			})
 
 			listener, err := net.Listen("tcp", api)

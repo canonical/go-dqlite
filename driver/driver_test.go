@@ -18,22 +18,21 @@ import (
 	"context"
 	"database/sql/driver"
 	"io"
-	"io/ioutil"
-	"os"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
-	dqlite "github.com/canonical/go-dqlite"
-	"github.com/canonical/go-dqlite/client"
-	dqlitedriver "github.com/canonical/go-dqlite/driver"
-	"github.com/canonical/go-dqlite/logging"
+	dqlite "github.com/canonical/go-dqlite/v3"
+	"github.com/canonical/go-dqlite/v3/client"
+	dqlitedriver "github.com/canonical/go-dqlite/v3/driver"
+	"github.com/canonical/go-dqlite/v3/logging"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
 func TestDriver_Open(t *testing.T) {
-	driver, cleanup := newDriver(t)
-	defer cleanup()
+	driver := newDriver(t)
 
 	conn, err := driver.Open("test.db")
 	require.NoError(t, err)
@@ -42,8 +41,7 @@ func TestDriver_Open(t *testing.T) {
 }
 
 func TestDriver_Prepare(t *testing.T) {
-	driver, cleanup := newDriver(t)
-	defer cleanup()
+	driver := newDriver(t)
 
 	conn, err := driver.Open("test.db")
 	require.NoError(t, err)
@@ -57,21 +55,20 @@ func TestDriver_Prepare(t *testing.T) {
 }
 
 func TestConn_Exec(t *testing.T) {
-	drv, cleanup := newDriver(t)
-	defer cleanup()
+	drv := newDriver(t)
 
 	conn, err := drv.Open("test.db")
 	require.NoError(t, err)
 
-	_, err = conn.Begin()
+	_, err = conn.(driver.ConnBeginTx).BeginTx(context.Background(), driver.TxOptions{})
 	require.NoError(t, err)
 
-	execer := conn.(driver.Execer)
+	execer := conn.(driver.ExecerContext)
 
-	_, err = execer.Exec("CREATE TABLE test (n INT)", nil)
+	_, err = execer.ExecContext(context.Background(), "CREATE TABLE test (n INT)", nil)
 	require.NoError(t, err)
 
-	result, err := execer.Exec("INSERT INTO test(n) VALUES(1)", nil)
+	result, err := execer.ExecContext(context.Background(), "INSERT INTO test(n) VALUES(1)", nil)
 	require.NoError(t, err)
 
 	lastInsertID, err := result.LastInsertId()
@@ -88,55 +85,53 @@ func TestConn_Exec(t *testing.T) {
 }
 
 func TestConn_Query(t *testing.T) {
-	drv, cleanup := newDriver(t)
-	defer cleanup()
+	drv := newDriver(t)
 
 	conn, err := drv.Open("test.db")
 	require.NoError(t, err)
 
-	_, err = conn.Begin()
+	_, err = conn.(driver.ConnBeginTx).BeginTx(context.Background(), driver.TxOptions{})
 	require.NoError(t, err)
 
-	execer := conn.(driver.Execer)
+	execer := conn.(driver.ExecerContext)
 
-	_, err = execer.Exec("CREATE TABLE test (n INT)", nil)
+	_, err = execer.ExecContext(context.Background(), "CREATE TABLE test (n INT)", nil)
 	require.NoError(t, err)
 
-	_, err = execer.Exec("INSERT INTO test(n) VALUES(1)", nil)
+	_, err = execer.ExecContext(context.Background(), "INSERT INTO test(n) VALUES(1)", nil)
 	require.NoError(t, err)
 
-	queryer := conn.(driver.Queryer)
+	queryer := conn.(driver.QueryerContext)
 
-	_, err = queryer.Query("SELECT n FROM test", nil)
+	_, err = queryer.QueryContext(context.Background(), "SELECT n FROM test", nil)
 	require.NoError(t, err)
 
 	assert.NoError(t, conn.Close())
 }
 
 func TestConn_QueryRow(t *testing.T) {
-	drv, cleanup := newDriver(t)
-	defer cleanup()
+	drv := newDriver(t)
 
 	conn, err := drv.Open("test.db")
 	require.NoError(t, err)
 
-	_, err = conn.Begin()
+	_, err = conn.(driver.ConnBeginTx).BeginTx(context.Background(), driver.TxOptions{})
 	require.NoError(t, err)
 
-	execer := conn.(driver.Execer)
+	execer := conn.(driver.ExecerContext)
 
-	_, err = execer.Exec("CREATE TABLE test (n INT)", nil)
+	_, err = execer.ExecContext(context.Background(), "CREATE TABLE test (n INT)", nil)
 	require.NoError(t, err)
 
-	_, err = execer.Exec("INSERT INTO test(n) VALUES(1)", nil)
+	_, err = execer.ExecContext(context.Background(), "INSERT INTO test(n) VALUES(1)", nil)
 	require.NoError(t, err)
 
-	_, err = execer.Exec("INSERT INTO test(n) VALUES(1)", nil)
+	_, err = execer.ExecContext(context.Background(), "INSERT INTO test(n) VALUES(1)", nil)
 	require.NoError(t, err)
 
-	queryer := conn.(driver.Queryer)
+	queryer := conn.(driver.QueryerContext)
 
-	rows, err := queryer.Query("SELECT n FROM test", nil)
+	rows, err := queryer.QueryContext(context.Background(), "SELECT n FROM test", nil)
 	require.NoError(t, err)
 
 	values := make([]driver.Value, 1)
@@ -147,45 +142,74 @@ func TestConn_QueryRow(t *testing.T) {
 	assert.NoError(t, conn.Close())
 }
 
-func TestConn_QueryBlob(t *testing.T) {
-	drv, cleanup := newDriver(t)
-	defer cleanup()
+func TestConn_InterruptQuery(t *testing.T) {
+	drv := newDriver(t)
 
 	conn, err := drv.Open("test.db")
 	require.NoError(t, err)
 
-	_, err = conn.Begin()
+	_, err = conn.(driver.ConnBeginTx).BeginTx(context.Background(), driver.TxOptions{})
 	require.NoError(t, err)
 
-	execer := conn.(driver.Execer)
+	execer := conn.(driver.ExecerContext)
 
-	_, err = execer.Exec("CREATE TABLE test (data BLOB)", nil)
+	_, err = execer.ExecContext(context.Background(), "CREATE TABLE test (n INT)", nil)
 	require.NoError(t, err)
 
-	values := []driver.Value{
-		[]byte{'a', 'b', 'c'},
+	// When querying all these rows, dqlite will fill up more than 1
+	// response buffer allowing us to interrupt an active query.
+	for range 4098 {
+		_, err = execer.ExecContext(context.Background(), "INSERT INTO test(n) VALUES(1)", nil)
+		require.NoError(t, err)
 	}
-	_, err = execer.Exec("INSERT INTO test(data) VALUES(?)", values)
+
+	queryer := conn.(driver.QueryerContext)
+
+	rows, err := queryer.QueryContext(context.Background(), "SELECT * FROM test", nil)
 	require.NoError(t, err)
 
-	queryer := conn.(driver.Queryer)
+	// rows.Close() will trigger an Interrupt.
+	require.NoError(t, rows.Close())
+	assert.NoError(t, conn.Close())
+}
 
-	rows, err := queryer.Query("SELECT data FROM test", nil)
+func TestConn_QueryBlob(t *testing.T) {
+	drv := newDriver(t)
+
+	conn, err := drv.Open("test.db")
+	require.NoError(t, err)
+
+	_, err = conn.(driver.ConnBeginTx).BeginTx(context.Background(), driver.TxOptions{})
+	require.NoError(t, err)
+
+	execer := conn.(driver.ExecerContext)
+
+	_, err = execer.ExecContext(context.Background(), "CREATE TABLE test (data BLOB)", nil)
+	require.NoError(t, err)
+
+	values := []driver.NamedValue{
+		{Ordinal: 1, Value: []byte{'a', 'b', 'c'}},
+	}
+	_, err = execer.ExecContext(context.Background(), "INSERT INTO test(data) VALUES(?)", values)
+	require.NoError(t, err)
+
+	queryer := conn.(driver.QueryerContext)
+
+	rows, err := queryer.QueryContext(context.Background(), "SELECT data FROM test", nil)
 	require.NoError(t, err)
 
 	assert.Equal(t, rows.Columns(), []string{"data"})
 
-	values = make([]driver.Value, 1)
-	require.NoError(t, rows.Next(values))
+	rowValues := make([]driver.Value, 1)
+	require.NoError(t, rows.Next(rowValues))
 
-	assert.Equal(t, []byte{'a', 'b', 'c'}, values[0])
+	assert.Equal(t, []byte{'a', 'b', 'c'}, rowValues[0])
 
 	assert.NoError(t, conn.Close())
 }
 
 func TestStmt_Exec(t *testing.T) {
-	drv, cleanup := newDriver(t)
-	defer cleanup()
+	drv := newDriver(t)
 
 	conn, err := drv.Open("test.db")
 	require.NoError(t, err)
@@ -193,22 +217,22 @@ func TestStmt_Exec(t *testing.T) {
 	stmt, err := conn.Prepare("CREATE TABLE test (n INT)")
 	require.NoError(t, err)
 
-	_, err = conn.Begin()
+	_, err = conn.(driver.ConnBeginTx).BeginTx(context.Background(), driver.TxOptions{})
 	require.NoError(t, err)
 
-	_, err = stmt.Exec(nil)
+	_, err = stmt.(driver.StmtExecContext).ExecContext(context.Background(), nil)
 	require.NoError(t, err)
 
 	require.NoError(t, stmt.Close())
 
-	values := []driver.Value{
-		int64(1),
+	values := []driver.NamedValue{
+		{Ordinal: 1, Value: int64(1)},
 	}
 
 	stmt, err = conn.Prepare("INSERT INTO test(n) VALUES(?)")
 	require.NoError(t, err)
 
-	result, err := stmt.Exec(values)
+	result, err := stmt.(driver.StmtExecContext).ExecContext(context.Background(), values)
 	require.NoError(t, err)
 
 	lastInsertID, err := result.LastInsertId()
@@ -227,8 +251,7 @@ func TestStmt_Exec(t *testing.T) {
 }
 
 func TestStmt_ExecManyParams(t *testing.T) {
-	drv, cleanup := newDriver(t)
-	defer cleanup()
+	drv := newDriver(t)
 
 	conn, err := drv.Open("test.db")
 	require.NoError(t, err)
@@ -236,10 +259,10 @@ func TestStmt_ExecManyParams(t *testing.T) {
 	stmt, err := conn.Prepare("CREATE TABLE test (n INT)")
 	require.NoError(t, err)
 
-	_, err = conn.Begin()
+	_, err = conn.(driver.ConnBeginTx).BeginTx(context.Background(), driver.TxOptions{})
 	require.NoError(t, err)
 
-	_, err = stmt.Exec(nil)
+	_, err = stmt.(driver.StmtExecContext).ExecContext(context.Background(), nil)
 	require.NoError(t, err)
 
 	require.NoError(t, stmt.Close())
@@ -247,11 +270,11 @@ func TestStmt_ExecManyParams(t *testing.T) {
 	stmt, err = conn.Prepare("INSERT INTO test(n) VALUES " + strings.Repeat("(?), ", 299) + " (?)")
 	require.NoError(t, err)
 
-	values := make([]driver.Value, 300)
+	values := make([]driver.NamedValue, 300)
 	for i := range values {
-		values[i] = int64(1)
+		values[i] = driver.NamedValue{Ordinal: i + 1, Value: int64(1)}
 	}
-	_, err = stmt.Exec(values)
+	_, err = stmt.(driver.StmtExecContext).ExecContext(context.Background(), values)
 	require.NoError(t, err)
 
 	require.NoError(t, stmt.Close())
@@ -259,8 +282,7 @@ func TestStmt_ExecManyParams(t *testing.T) {
 }
 
 func TestStmt_Query(t *testing.T) {
-	drv, cleanup := newDriver(t)
-	defer cleanup()
+	drv := newDriver(t)
 
 	conn, err := drv.Open("test.db")
 	require.NoError(t, err)
@@ -268,10 +290,10 @@ func TestStmt_Query(t *testing.T) {
 	stmt, err := conn.Prepare("CREATE TABLE test (n INT)")
 	require.NoError(t, err)
 
-	_, err = conn.Begin()
+	_, err = conn.(driver.ConnBeginTx).BeginTx(context.Background(), driver.TxOptions{})
 	require.NoError(t, err)
 
-	_, err = stmt.Exec(nil)
+	_, err = stmt.(driver.StmtExecContext).ExecContext(context.Background(), nil)
 	require.NoError(t, err)
 
 	require.NoError(t, stmt.Close())
@@ -279,7 +301,7 @@ func TestStmt_Query(t *testing.T) {
 	stmt, err = conn.Prepare("INSERT INTO test(n) VALUES(-123)")
 	require.NoError(t, err)
 
-	_, err = stmt.Exec(nil)
+	_, err = stmt.(driver.StmtExecContext).ExecContext(context.Background(), nil)
 	require.NoError(t, err)
 
 	require.NoError(t, stmt.Close())
@@ -287,7 +309,7 @@ func TestStmt_Query(t *testing.T) {
 	stmt, err = conn.Prepare("SELECT n FROM test")
 	require.NoError(t, err)
 
-	rows, err := stmt.Query(nil)
+	rows, err := stmt.(driver.StmtQueryContext).QueryContext(context.Background(), nil)
 	require.NoError(t, err)
 
 	assert.Equal(t, rows.Columns(), []string{"n"})
@@ -305,8 +327,7 @@ func TestStmt_Query(t *testing.T) {
 }
 
 func TestStmt_QueryManyParams(t *testing.T) {
-	drv, cleanup := newDriver(t)
-	defer cleanup()
+	drv := newDriver(t)
 
 	conn, err := drv.Open("test.db")
 	require.NoError(t, err)
@@ -314,10 +335,10 @@ func TestStmt_QueryManyParams(t *testing.T) {
 	stmt, err := conn.Prepare("CREATE TABLE test (n INT)")
 	require.NoError(t, err)
 
-	_, err = conn.Begin()
+	_, err = conn.(driver.ConnBeginTx).BeginTx(context.Background(), driver.TxOptions{})
 	require.NoError(t, err)
 
-	_, err = stmt.Exec(nil)
+	_, err = stmt.(driver.StmtExecContext).ExecContext(context.Background(), nil)
 	require.NoError(t, err)
 
 	require.NoError(t, stmt.Close())
@@ -325,11 +346,11 @@ func TestStmt_QueryManyParams(t *testing.T) {
 	stmt, err = conn.Prepare("SELECT n FROM test WHERE n IN (" + strings.Repeat("?, ", 299) + " ?)")
 	require.NoError(t, err)
 
-	values := make([]driver.Value, 300)
+	values := make([]driver.NamedValue, 300)
 	for i := range values {
-		values[i] = int64(1)
+		values[i] = driver.NamedValue{Ordinal: i + 1, Value: int64(1)}
 	}
-	_, err = stmt.Query(values)
+	_, err = stmt.(driver.StmtQueryContext).QueryContext(context.Background(), values)
 	require.NoError(t, err)
 
 	require.NoError(t, stmt.Close())
@@ -337,21 +358,20 @@ func TestStmt_QueryManyParams(t *testing.T) {
 }
 
 func TestConn_QueryParams(t *testing.T) {
-	drv, cleanup := newDriver(t)
-	defer cleanup()
+	drv := newDriver(t)
 
 	conn, err := drv.Open("test.db")
 	require.NoError(t, err)
 
-	_, err = conn.Begin()
+	_, err = conn.(driver.ConnBeginTx).BeginTx(context.Background(), driver.TxOptions{})
 	require.NoError(t, err)
 
-	execer := conn.(driver.Execer)
+	execer := conn.(driver.ExecerContext)
 
-	_, err = execer.Exec("CREATE TABLE test (n INT, t TEXT)", nil)
+	_, err = execer.ExecContext(context.Background(), "CREATE TABLE test (n INT, t TEXT)", nil)
 	require.NoError(t, err)
 
-	_, err = execer.Exec(`
+	_, err = execer.ExecContext(context.Background(), `
 INSERT INTO test (n,t) VALUES (1,'a');
 INSERT INTO test (n,t) VALUES (2,'a');
 INSERT INTO test (n,t) VALUES (2,'b');
@@ -360,76 +380,74 @@ INSERT INTO test (n,t) VALUES (3,'b');
 		nil)
 	require.NoError(t, err)
 
-	values := []driver.Value{
-		int64(1),
-		"a",
+	values := []driver.NamedValue{
+		{Ordinal: 1, Value: int64(1)},
+		{Ordinal: 2, Value: "a"},
 	}
 
-	queryer := conn.(driver.Queryer)
+	queryer := conn.(driver.QueryerContext)
 
-	rows, err := queryer.Query("SELECT n, t FROM test WHERE n > ? AND t = ?", values)
+	rows, err := queryer.QueryContext(context.Background(), "SELECT n, t FROM test WHERE n > ? AND t = ?", values)
 	require.NoError(t, err)
 
 	assert.Equal(t, rows.Columns()[0], "n")
 
-	values = make([]driver.Value, 2)
-	require.NoError(t, rows.Next(values))
+	rowValues := make([]driver.Value, 2)
+	require.NoError(t, rows.Next(rowValues))
 
-	assert.Equal(t, int64(2), values[0])
-	assert.Equal(t, "a", values[1])
+	assert.Equal(t, int64(2), rowValues[0])
+	assert.Equal(t, "a", rowValues[1])
 
-	require.Equal(t, io.EOF, rows.Next(values))
+	require.Equal(t, io.EOF, rows.Next(rowValues))
 
 	assert.NoError(t, conn.Close())
 }
 
 func TestConn_QueryManyParams(t *testing.T) {
-	drv, cleanup := newDriver(t)
-	defer cleanup()
+	drv := newDriver(t)
 
 	conn, err := drv.Open("test.db")
 	require.NoError(t, err)
 
-	_, err = conn.Begin()
+	_, err = conn.(driver.ConnBeginTx).BeginTx(context.Background(), driver.TxOptions{})
 	require.NoError(t, err)
 
-	execer := conn.(driver.Execer)
+	execer := conn.(driver.ExecerContext)
 
-	_, err = execer.Exec("CREATE TABLE test (n INT)", nil)
+	_, err = execer.ExecContext(context.Background(), "CREATE TABLE test (n INT)", nil)
 	require.NoError(t, err)
 
-	values := make([]driver.Value, 300)
+	values := make([]driver.NamedValue, 300)
 	for i := range values {
-		values[i] = int64(1)
+		values[i] = driver.NamedValue{Ordinal: i + 1, Value: int64(1)}
 	}
-	queryer := conn.(driver.Queryer)
-	_, err = queryer.Query("SELECT n FROM test WHERE n IN ("+strings.Repeat("?, ", 299)+" ?)", values)
+	queryer := conn.(driver.QueryerContext)
+	_, err = queryer.QueryContext(context.Background(), "SELECT n FROM test WHERE n IN ("+strings.Repeat("?, ", 299)+" ?)", values)
 	require.NoError(t, err)
 
 	assert.NoError(t, conn.Close())
 }
 
 func TestConn_ExecManyParams(t *testing.T) {
-	drv, cleanup := newDriver(t)
-	defer cleanup()
+	drv := newDriver(t)
 
 	conn, err := drv.Open("test.db")
 	require.NoError(t, err)
 
-	_, err = conn.Begin()
+	_, err = conn.(driver.ConnBeginTx).BeginTx(context.Background(), driver.TxOptions{})
 	require.NoError(t, err)
 
-	execer := conn.(driver.Execer)
+	execer := conn.(driver.ExecerContext)
 
-	_, err = execer.Exec("CREATE TABLE test (n INT)", nil)
+	_, err = execer.ExecContext(context.Background(), "CREATE TABLE test (n INT)", nil)
 	require.NoError(t, err)
 
-	values := make([]driver.Value, 300)
+	values := make([]driver.NamedValue, 300)
 	for i := range values {
-		values[i] = int64(1)
+		values[i] = driver.NamedValue{Ordinal: i + 1, Value: int64(1)}
 	}
 
-	_, err = execer.Exec("INSERT INTO test(n) VALUES "+strings.Repeat("(?), ", 299)+" (?)", values)
+	_, err = execer.ExecContext(context.Background(), "INSERT INTO test(n) VALUES "+strings.Repeat("(?), ", 299)+" (?)", values)
 	require.NoError(t, err)
 
 	assert.NoError(t, conn.Close())
@@ -437,8 +455,7 @@ func TestConn_ExecManyParams(t *testing.T) {
 
 func Test_ColumnTypesEmpty(t *testing.T) {
 	t.Skip("this currently fails if the result set is empty, is dqlite skipping the header if empty set?")
-	drv, cleanup := newDriver(t)
-	defer cleanup()
+	drv := newDriver(t)
 
 	conn, err := drv.Open("test.db")
 	require.NoError(t, err)
@@ -446,10 +463,10 @@ func Test_ColumnTypesEmpty(t *testing.T) {
 	stmt, err := conn.Prepare("CREATE TABLE test (n INT)")
 	require.NoError(t, err)
 
-	_, err = conn.Begin()
+	_, err = conn.(driver.ConnBeginTx).BeginTx(context.Background(), driver.TxOptions{})
 	require.NoError(t, err)
 
-	_, err = stmt.Exec(nil)
+	_, err = stmt.(driver.StmtExecContext).ExecContext(context.Background(), nil)
 	require.NoError(t, err)
 
 	require.NoError(t, stmt.Close())
@@ -457,7 +474,7 @@ func Test_ColumnTypesEmpty(t *testing.T) {
 	stmt, err = conn.Prepare("SELECT n FROM test")
 	require.NoError(t, err)
 
-	rows, err := stmt.Query(nil)
+	rows, err := stmt.(driver.StmtQueryContext).QueryContext(context.Background(), nil)
 	require.NoError(t, err)
 
 	require.NoError(t, err)
@@ -473,8 +490,7 @@ func Test_ColumnTypesEmpty(t *testing.T) {
 }
 
 func Test_ColumnTypesExists(t *testing.T) {
-	drv, cleanup := newDriver(t)
-	defer cleanup()
+	drv := newDriver(t)
 
 	conn, err := drv.Open("test.db")
 	require.NoError(t, err)
@@ -482,10 +498,10 @@ func Test_ColumnTypesExists(t *testing.T) {
 	stmt, err := conn.Prepare("CREATE TABLE test (n INT)")
 	require.NoError(t, err)
 
-	_, err = conn.Begin()
+	_, err = conn.(driver.ConnBeginTx).BeginTx(context.Background(), driver.TxOptions{})
 	require.NoError(t, err)
 
-	_, err = stmt.Exec(nil)
+	_, err = stmt.(driver.StmtExecContext).ExecContext(context.Background(), nil)
 	require.NoError(t, err)
 
 	require.NoError(t, stmt.Close())
@@ -493,13 +509,13 @@ func Test_ColumnTypesExists(t *testing.T) {
 	stmt, err = conn.Prepare("INSERT INTO test(n) VALUES(-123)")
 	require.NoError(t, err)
 
-	_, err = stmt.Exec(nil)
+	_, err = stmt.(driver.StmtExecContext).ExecContext(context.Background(), nil)
 	require.NoError(t, err)
 
 	stmt, err = conn.Prepare("SELECT n FROM test")
 	require.NoError(t, err)
 
-	rows, err := stmt.Query(nil)
+	rows, err := stmt.(driver.StmtQueryContext).QueryContext(context.Background(), nil)
 	require.NoError(t, err)
 
 	require.NoError(t, err)
@@ -516,8 +532,7 @@ func Test_ColumnTypesExists(t *testing.T) {
 // ensure column types data is available
 // even after the last row of the query
 func Test_ColumnTypesEnd(t *testing.T) {
-	drv, cleanup := newDriver(t)
-	defer cleanup()
+	drv := newDriver(t)
 
 	conn, err := drv.Open("test.db")
 	require.NoError(t, err)
@@ -525,10 +540,10 @@ func Test_ColumnTypesEnd(t *testing.T) {
 	stmt, err := conn.Prepare("CREATE TABLE test (n INT)")
 	require.NoError(t, err)
 
-	_, err = conn.Begin()
+	_, err = conn.(driver.ConnBeginTx).BeginTx(context.Background(), driver.TxOptions{})
 	require.NoError(t, err)
 
-	_, err = stmt.Exec(nil)
+	_, err = stmt.(driver.StmtExecContext).ExecContext(context.Background(), nil)
 	require.NoError(t, err)
 
 	require.NoError(t, stmt.Close())
@@ -536,13 +551,13 @@ func Test_ColumnTypesEnd(t *testing.T) {
 	stmt, err = conn.Prepare("INSERT INTO test(n) VALUES(-123)")
 	require.NoError(t, err)
 
-	_, err = stmt.Exec(nil)
+	_, err = stmt.(driver.StmtExecContext).ExecContext(context.Background(), nil)
 	require.NoError(t, err)
 
 	stmt, err = conn.Prepare("SELECT n FROM test")
 	require.NoError(t, err)
 
-	rows, err := stmt.Query(nil)
+	rows, err := stmt.(driver.StmtQueryContext).QueryContext(context.Background(), nil)
 	require.NoError(t, err)
 
 	require.NoError(t, err)
@@ -568,14 +583,13 @@ func Test_ColumnTypesEnd(t *testing.T) {
 }
 
 func Test_ZeroColumns(t *testing.T) {
-	drv, cleanup := newDriver(t)
-	defer cleanup()
+	drv := newDriver(t)
 
 	conn, err := drv.Open("test.db")
 	require.NoError(t, err)
-	queryer := conn.(driver.Queryer)
+	queryer := conn.(driver.QueryerContext)
 
-	rows, err := queryer.Query("CREATE TABLE foo (bar INTEGER)", []driver.Value{})
+	rows, err := queryer.QueryContext(context.Background(), "CREATE TABLE foo (bar INTEGER)", []driver.NamedValue{})
 	require.NoError(t, err)
 	values := []driver.Value{}
 	require.Equal(t, io.EOF, rows.Next(values))
@@ -583,19 +597,91 @@ func Test_ZeroColumns(t *testing.T) {
 	require.NoError(t, conn.Close())
 }
 
-func newDriver(t *testing.T) (*dqlitedriver.Driver, func()) {
+func Test_DescribeLastEntry(t *testing.T) {
+	dir := t.TempDir()
+	node := newNode(t, dir)
+	store := newStore(t, bindAddress)
+	log := logging.Test(t)
+	drv, err := dqlitedriver.New(store, dqlitedriver.WithLogFunc(log))
+	require.NoError(t, err)
+
+	conn, err := drv.Open("test.db")
+	require.NoError(t, err)
+
+	_, err = conn.(driver.ExecerContext).ExecContext(context.Background(), `CREATE TABLE test (n INT)`, nil)
+	require.NoError(t, err)
+
+	stmt, err := conn.Prepare(`INSERT INTO test(n) VALUES(?)`)
+	require.NoError(t, err)
+
+	for i := range 300 {
+		values := []driver.NamedValue{{Ordinal: 1, Value: int64(i)}}
+		_, err := stmt.(driver.StmtExecContext).ExecContext(context.Background(), values)
+		require.NoError(t, err)
+	}
+	require.NoError(t, stmt.Close())
+	assert.NoError(t, conn.Close())
+
+	require.NoError(t, node.Close())
+
+	info, err := dqlite.ReadLastEntryInfo(dir)
+	require.NoError(t, err)
+	assert.Equal(t, info.Index, uint64(302))
+	assert.Equal(t, info.Term, uint64(1))
+}
+
+func Test_Dump(t *testing.T) {
+	drv := newDriver(t)
+
+	conn, err := drv.Open("test.db")
+	require.NoError(t, err)
+
+	_, err = conn.(driver.ExecerContext).ExecContext(context.Background(), `CREATE TABLE foo (n INT)`, nil)
+	require.NoError(t, err)
+
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+
+	client, err := client.New(ctx, bindAddress)
+	require.NoError(t, err)
+	defer client.Close()
+
+	files, err := client.Dump(ctx, "test.db")
+	require.NoError(t, err)
+
+	require.Len(t, files, 2)
+	assert.Equal(t, "test.db", files[0].Name)
+	assert.Equal(t, "test.db-wal", files[1].Name)
+
+	expected := []struct{ mainSize, walSize int }{{
+		mainSize: 8192,
+	}, {
+		mainSize: 4096,
+		walSize:  8272,
+	}}
+	actual := struct{ mainSize, walSize int }{
+		mainSize: len(files[0].Data),
+		walSize:  len(files[1].Data),
+	}
+	assert.Contains(t, expected, actual)
+}
+
+const bindAddress = "@1"
+
+func newDriver(t *testing.T) *dqlitedriver.Driver {
 	t.Helper()
 
-	_, cleanup := newNode(t)
+	dir := t.TempDir()
+	newNode(t, dir)
 
-	store := newStore(t, "@1")
+	store := newStore(t, bindAddress)
 
 	log := logging.Test(t)
 
 	driver, err := dqlitedriver.New(store, dqlitedriver.WithLogFunc(log))
 	require.NoError(t, err)
 
-	return driver, cleanup
+	return driver
 }
 
 // Create a new in-memory server store populated with the given addresses.
@@ -609,39 +695,32 @@ func newStore(t *testing.T, address string) client.NodeStore {
 	return store
 }
 
-func newNode(t *testing.T) (*dqlite.Node, func()) {
-	t.Helper()
-	dir, dirCleanup := newDir(t)
+type testNode struct {
+	*dqlite.Node
+	closeOnce sync.Once
+}
 
-	server, err := dqlite.New(uint64(1), "@1", dir, dqlite.WithBindAddress("@1"))
+func (n *testNode) Close() error {
+	var err error
+	n.closeOnce.Do(func() {
+		err = n.Node.Close()
+	})
+	return err
+}
+
+func newNode(t *testing.T, dir string) *testNode {
+	t.Helper()
+
+	server, err := dqlite.New(uint64(1), bindAddress, dir, dqlite.WithBindAddress(bindAddress))
 	require.NoError(t, err)
 
 	err = server.Start()
 	require.NoError(t, err)
 
-	cleanup := func() {
-		require.NoError(t, server.Close())
-		dirCleanup()
-	}
+	node := &testNode{Node: server}
+	t.Cleanup(func() {
+		require.NoError(t, node.Close())
+	})
 
-	return server, cleanup
-}
-
-// Return a new temporary directory.
-func newDir(t *testing.T) (string, func()) {
-	t.Helper()
-
-	dir, err := ioutil.TempDir("", "dqlite-replication-test-")
-	assert.NoError(t, err)
-
-	cleanup := func() {
-		_, err := os.Stat(dir)
-		if err != nil {
-			assert.True(t, os.IsNotExist(err))
-		} else {
-			assert.NoError(t, os.RemoveAll(dir))
-		}
-	}
-
-	return dir, cleanup
+	return node
 }

@@ -4,14 +4,13 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
-	"os"
 	"testing"
 	"time"
 
-	dqlite "github.com/canonical/go-dqlite"
-	"github.com/canonical/go-dqlite/client"
-	"github.com/canonical/go-dqlite/driver"
-	"github.com/canonical/go-dqlite/logging"
+	dqlite "github.com/canonical/go-dqlite/v3"
+	"github.com/canonical/go-dqlite/v3/client"
+	"github.com/canonical/go-dqlite/v3/driver"
+	"github.com/canonical/go-dqlite/v3/logging"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -20,8 +19,7 @@ import (
 const SQLITE_CONSTRAINT_UNIQUE = 2067
 
 func TestIntegration_DatabaseSQL(t *testing.T) {
-	db, _, cleanup := newDB(t, 3)
-	defer cleanup()
+	db, _ := newDB(t, 3)
 
 	tx, err := db.Begin()
 	require.NoError(t, err)
@@ -83,8 +81,7 @@ CREATE TABLE test2 (n INT, t DATETIME DEFAULT CURRENT_TIMESTAMP)
 }
 
 func TestIntegration_ConstraintError(t *testing.T) {
-	db, _, cleanup := newDB(t, 3)
-	defer cleanup()
+	db, _ := newDB(t, 3)
 
 	_, err := db.Exec("CREATE TABLE test (n INT, UNIQUE (n))")
 	require.NoError(t, err)
@@ -93,18 +90,16 @@ func TestIntegration_ConstraintError(t *testing.T) {
 	require.NoError(t, err)
 
 	_, err = db.Exec("INSERT INTO test (n) VALUES (1)")
-	if err, ok := err.(driver.Error); ok {
-		assert.Equal(t, SQLITE_CONSTRAINT_UNIQUE, err.Code)
-		assert.Equal(t, "UNIQUE constraint failed: test.n", err.Message)
+	if derr, ok := err.(driver.Error); ok {
+		assert.Equal(t, SQLITE_CONSTRAINT_UNIQUE, derr.Code)
+		assert.Equal(t, "UNIQUE constraint failed: test.n", derr.Message)
 	} else {
 		t.Fatalf("expected diver error, got %+v", err)
 	}
 }
 
-func TestIntegration_ExecBindError(t *testing.T) {
-	db, _, cleanup := newDB(t, 1)
-	defer cleanup()
-	defer db.Close()
+func TestIntegrationStmt_ExecBindError(t *testing.T) {
+	db, _ := newDB(t, 1)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 	defer cancel()
@@ -112,25 +107,34 @@ func TestIntegration_ExecBindError(t *testing.T) {
 	_, err := db.ExecContext(ctx, "CREATE TABLE test (n INT)")
 	require.NoError(t, err)
 
-	_, err = db.ExecContext(ctx, "INSERT INTO test(n) VALUES(1)", 1)
-	assert.EqualError(t, err, "bind parameters")
+	stmt, err := db.PrepareContext(ctx, "INSERT INTO test(n) VALUES(1)")
+	assert.NoError(t, err)
+
+	_, err = stmt.ExecContext(ctx, 1)
+	require.Error(t, err)
+	if err.Error() != "bind parameters" && err.Error() != "sql: expected 0 arguments, got 1" {
+		t.Error("unexpected error", err)
+	}
 }
 
-func TestIntegration_QueryBindError(t *testing.T) {
-	db, _, cleanup := newDB(t, 1)
-	defer cleanup()
-	defer db.Close()
+func TestIntegration_StmtQueryBindError(t *testing.T) {
+	db, _ := newDB(t, 1)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 	defer cancel()
 
-	_, err := db.QueryContext(ctx, "SELECT 1", 1)
-	assert.EqualError(t, err, "bind parameters")
+	stmt, err := db.PrepareContext(ctx, "SELECT 1")
+	assert.NoError(t, err)
+
+	_, err = stmt.QueryContext(ctx, 1)
+	require.Error(t, err)
+	if err.Error() != "bind parameters" && err.Error() != "sql: expected 0 arguments, got 1" {
+		t.Error("unexpected error", err)
+	}
 }
 
 func TestIntegration_LargeQuery(t *testing.T) {
-	db, _, cleanup := newDB(t, 3)
-	defer cleanup()
+	db, _ := newDB(t, 3)
 
 	tx, err := db.Begin()
 	require.NoError(t, err)
@@ -141,7 +145,7 @@ func TestIntegration_LargeQuery(t *testing.T) {
 	stmt, err := tx.Prepare("INSERT INTO test(n) VALUES(?)")
 	require.NoError(t, err)
 
-	for i := 0; i < 512; i++ {
+	for i := range 512 {
 		_, err = stmt.Exec(int64(i))
 		require.NoError(t, err)
 	}
@@ -181,8 +185,7 @@ func TestIntegration_LargeQuery(t *testing.T) {
 
 // Build a 2-node cluster, kill one node and recover the other.
 func TestIntegration_Recover(t *testing.T) {
-	db, helpers, cleanup := newDB(t, 2)
-	defer cleanup()
+	db, helpers := newDB(t, 2)
 
 	_, err := db.Exec("CREATE TABLE test (n INT)")
 	require.NoError(t, err)
@@ -192,8 +195,9 @@ func TestIntegration_Recover(t *testing.T) {
 
 	helpers[0].Create()
 
-	infos := []client.NodeInfo{{ID: 1, Address: "@1"}}
-	require.NoError(t, helpers[0].Node.Recover(infos))
+	infos := []client.NodeInfo{{ID: 1, Address: "@1", Role: client.Voter}}
+	err = dqlite.ReconfigureMembershipExt(helpers[0].Dir, infos)
+	require.NoError(t, err)
 
 	helpers[0].Start()
 
@@ -209,8 +213,7 @@ func TestIntegration_Recover(t *testing.T) {
 
 // The db.Ping() method can be used to wait until there is a stable leader.
 func TestIntegration_PingOnlyWorksOnceLeaderElected(t *testing.T) {
-	db, helpers, cleanup := newDB(t, 2)
-	defer cleanup()
+	db, helpers := newDB(t, 2)
 
 	helpers[0].Close()
 
@@ -232,8 +235,7 @@ func TestIntegration_PingOnlyWorksOnceLeaderElected(t *testing.T) {
 }
 
 func TestIntegration_HighAvailability(t *testing.T) {
-	db, helpers, cleanup := newDB(t, 3)
-	defer cleanup()
+	db, helpers := newDB(t, 3)
 
 	_, err := db.Exec("CREATE TABLE test (n INT)")
 	require.NoError(t, err)
@@ -257,8 +259,7 @@ func TestIntegration_HighAvailability(t *testing.T) {
 }
 
 func TestIntegration_LeadershipTransfer(t *testing.T) {
-	db, helpers, cleanup := newDB(t, 3)
-	defer cleanup()
+	db, helpers := newDB(t, 3)
 
 	_, err := db.Exec("CREATE TABLE test (n INT)")
 	require.NoError(t, err)
@@ -271,8 +272,7 @@ func TestIntegration_LeadershipTransfer(t *testing.T) {
 }
 
 func TestIntegration_LeadershipTransfer_Tx(t *testing.T) {
-	db, helpers, cleanup := newDB(t, 3)
-	defer cleanup()
+	db, helpers := newDB(t, 3)
 
 	_, err := db.Exec("CREATE TABLE test (n INT)")
 	require.NoError(t, err)
@@ -307,7 +307,9 @@ func TestOptions(t *testing.T) {
 	require.NoError(t, err)
 }
 
-func newDB(t *testing.T, n int) (*sql.DB, []*nodeHelper, func()) {
+func newDB(t *testing.T, n int) (*sql.DB, []*nodeHelper) {
+	t.Helper()
+
 	infos := make([]client.NodeInfo, n)
 	for i := range infos {
 		infos[i].ID = uint64(i + 1)
@@ -317,8 +319,10 @@ func newDB(t *testing.T, n int) (*sql.DB, []*nodeHelper, func()) {
 	return newDBWithInfos(t, infos)
 }
 
-func newDBWithInfos(t *testing.T, infos []client.NodeInfo) (*sql.DB, []*nodeHelper, func()) {
-	helpers, helpersCleanup := newNodeHelpers(t, infos)
+func newDBWithInfos(t *testing.T, infos []client.NodeInfo) (*sql.DB, []*nodeHelper) {
+	t.Helper()
+
+	helpers := newNodeHelpers(t, infos)
 
 	store := client.NewInmemNodeStore()
 
@@ -337,19 +341,11 @@ func newDBWithInfos(t *testing.T, infos []client.NodeInfo) (*sql.DB, []*nodeHelp
 	db, err := sql.Open(driverName, "test.db")
 	require.NoError(t, err)
 
-	cleanup := func() {
+	t.Cleanup(func() {
 		require.NoError(t, db.Close())
-		helpersCleanup()
-	}
+	})
 
-	return db, helpers, cleanup
-}
-
-func registerDriver(driver *driver.Driver) string {
-	name := fmt.Sprintf("dqlite-integration-test-%d", driversCount)
-	sql.Register(name, driver)
-	driversCount++
-	return name
+	return db, helpers
 }
 
 type nodeHelper struct {
@@ -361,16 +357,23 @@ type nodeHelper struct {
 }
 
 func newNodeHelper(t *testing.T, id uint64, address string) *nodeHelper {
+	t.Helper()
+
 	h := &nodeHelper{
 		t:       t,
 		ID:      id,
 		Address: address,
+		Dir:     t.TempDir(),
 	}
-
-	h.Dir, _ = newDir(t)
 
 	h.Create()
 	h.Start()
+
+	t.Cleanup(func() {
+		if h.Node != nil {
+			h.Close()
+		}
+	})
 
 	return h
 }
@@ -399,14 +402,7 @@ func (h *nodeHelper) Close() {
 	h.Node = nil
 }
 
-func (h *nodeHelper) cleanup() {
-	if h.Node != nil {
-		h.Close()
-	}
-	require.NoError(h.t, os.RemoveAll(h.Dir))
-}
-
-func newNodeHelpers(t *testing.T, infos []client.NodeInfo) ([]*nodeHelper, func()) {
+func newNodeHelpers(t *testing.T, infos []client.NodeInfo) []*nodeHelper {
 	t.Helper()
 
 	n := len(infos)
@@ -423,20 +419,13 @@ func newNodeHelpers(t *testing.T, infos []client.NodeInfo) ([]*nodeHelper, func(
 		}
 	}
 
-	cleanup := func() {
-		for _, helper := range helpers {
-			helper.cleanup()
-		}
-	}
-
-	return helpers, cleanup
+	return helpers
 }
 
 var driversCount = 0
 
 func TestIntegration_ColumnTypeName(t *testing.T) {
-	db, _, cleanup := newDB(t, 1)
-	defer cleanup()
+	db, _ := newDB(t, 1)
 
 	_, err := db.Exec("CREATE TABLE test (n INT, UNIQUE (n))")
 	require.NoError(t, err)
@@ -462,8 +451,7 @@ func TestIntegration_ColumnTypeName(t *testing.T) {
 }
 
 func TestIntegration_SqlNullTime(t *testing.T) {
-	db, _, cleanup := newDB(t, 1)
-	defer cleanup()
+	db, _ := newDB(t, 1)
 
 	_, err := db.Exec("CREATE TABLE test (tm DATETIME)")
 	require.NoError(t, err)

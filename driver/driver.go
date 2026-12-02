@@ -27,19 +27,21 @@ import (
 
 	"github.com/pkg/errors"
 
-	"github.com/canonical/go-dqlite/client"
-	"github.com/canonical/go-dqlite/internal/protocol"
+	"github.com/canonical/go-dqlite/v3/client"
+	"github.com/canonical/go-dqlite/v3/internal/protocol"
+	"github.com/canonical/go-dqlite/v3/tracing"
 )
 
 // Driver perform queries against a dqlite server.
 type Driver struct {
-	log               client.LogFunc   // Log function to use
-	store             client.NodeStore // Holds addresses of dqlite servers
-	context           context.Context  // Global cancellation context
-	connectionTimeout time.Duration    // Max time to wait for a new connection
-	contextTimeout    time.Duration    // Default client context timeout.
-	clientConfig      protocol.Config  // Configuration for dqlite client instances
-	tracing           client.LogLevel  // Whether to trace statements
+	log                   client.LogFunc   // Log function to use
+	store                 client.NodeStore // Holds addresses of dqlite servers
+	context               context.Context  // Global cancellation context
+	connectionTimeout     time.Duration    // Max time to wait for a new connection
+	contextTimeout        time.Duration    // Default client context timeout.
+	clientConfig          protocol.Config  // Configuration for dqlite client instances
+	tracing               client.LogLevel  // Whether to trace statements
+	concurrentLeaderConns *int64           // Maximum number of concurrent connections to other cluster members while probing for leadership.
 }
 
 // Error is returned in case of database errors.
@@ -51,8 +53,8 @@ const (
 	ErrBusyRecovery        = 5 | (1 << 8)
 	ErrBusySnapshot        = 5 | (2 << 8)
 	errIoErr               = 10
-	errIoErrNotLeader      = errIoErr | 40<<8
-	errIoErrLeadershipLost = errIoErr | (41 << 8)
+	ErrIoErrNotLeader      = errIoErr | (40 << 8)
+	ErrIoErrLeadershipLost = errIoErr | (41 << 8)
 	errNotFound            = 12
 
 	// Legacy error codes before version-3.32.1+replication4. Kept here
@@ -123,6 +125,17 @@ func WithConnectionBackoffCap(cap time.Duration) Option {
 	}
 }
 
+// WithConcurrentLeaderConns is the maximum number of concurrent connections
+// to other cluster members that will be attempted while searching for the dqlite leader.
+// It takes a pointer to an integer so that the value can be dynamically modified based on cluster health.
+//
+// The default is 10 connections to other cluster members.
+func WithConcurrentLeaderConns(maxConns *int64) Option {
+	return func(o *options) {
+		o.ConcurrentLeaderConns = maxConns
+	}
+}
+
 // WithAttemptTimeout sets the timeout for each individual connection attempt.
 //
 // The Connector.Connect() and Driver.Open() methods try to find the current
@@ -176,7 +189,7 @@ func WithTracing(level client.LogLevel) Option {
 	}
 }
 
-// NewDriver creates a new dqlite driver, which also implements the
+// New creates a new dqlite driver, which also implements the
 // driver.Driver interface.
 func New(store client.NodeStore, options ...Option) (*Driver, error) {
 	o := defaultOptions()
@@ -186,12 +199,13 @@ func New(store client.NodeStore, options ...Option) (*Driver, error) {
 	}
 
 	driver := &Driver{
-		log:               o.Log,
-		store:             store,
-		context:           o.Context,
-		connectionTimeout: o.ConnectionTimeout,
-		contextTimeout:    o.ContextTimeout,
-		tracing:           o.Tracing,
+		log:                   o.Log,
+		store:                 store,
+		context:               o.Context,
+		connectionTimeout:     o.ConnectionTimeout,
+		contextTimeout:        o.ContextTimeout,
+		tracing:               o.Tracing,
+		concurrentLeaderConns: o.ConcurrentLeaderConns,
 		clientConfig: protocol.Config{
 			Dial:           o.Dial,
 			AttemptTimeout: o.AttemptTimeout,
@@ -213,6 +227,7 @@ type options struct {
 	ContextTimeout          time.Duration
 	ConnectionBackoffFactor time.Duration
 	ConnectionBackoffCap    time.Duration
+	ConcurrentLeaderConns   *int64
 	RetryLimit              uint
 	Context                 context.Context
 	Tracing                 client.LogLevel
@@ -220,18 +235,21 @@ type options struct {
 
 // Create a options object with sane defaults.
 func defaultOptions() *options {
+	maxConns := protocol.MaxConcurrentLeaderConns
 	return &options{
-		Log:     client.DefaultLogFunc,
-		Dial:    client.DefaultDialFunc,
-		Tracing: client.LogNone,
+		Log:                   client.DefaultLogFunc,
+		Dial:                  client.DefaultDialFunc,
+		Tracing:               client.LogNone,
+		ConcurrentLeaderConns: &maxConns,
 	}
 }
 
 // A Connector represents a driver in a fixed configuration and can create any
 // number of equivalent Conns for use by multiple goroutines.
 type Connector struct {
-	uri    string
-	driver *Driver
+	uri      string
+	driver   *Driver
+	protocol *protocol.Connector
 }
 
 // Connect returns a connection to the database.
@@ -246,20 +264,17 @@ func (c *Connector) Connect(ctx context.Context) (driver.Conn, error) {
 		defer cancel()
 	}
 
-	// TODO: generate a client ID.
-	connector := protocol.NewConnector(0, c.driver.store, c.driver.clientConfig, c.driver.log)
-
 	conn := &Conn{
 		log:            c.driver.log,
 		contextTimeout: c.driver.contextTimeout,
 		tracing:        c.driver.tracing,
 	}
 
-	var err error
-	conn.protocol, err = connector.Connect(ctx)
+	proto, err := c.protocol.Connect(ctx)
 	if err != nil {
 		return nil, driverError(conn.log, errors.Wrap(err, "failed to create dqlite connection"))
 	}
+	conn.protocol = proto
 
 	conn.request.Init(4096)
 	conn.response.Init(4096)
@@ -285,12 +300,15 @@ func (c *Connector) Driver() driver.Driver {
 	return c.driver
 }
 
-// OpenConnector must parse the name in the same format that Driver.Open
-// parses the name parameter.
+// OpenConnector creates a reusable Connector for a specific database.
 func (d *Driver) OpenConnector(name string) (driver.Connector, error) {
+	config := d.clientConfig
+	config.ConcurrentLeaderConns = *d.concurrentLeaderConns
+	pc := protocol.NewLeaderConnector(d.store, config, d.log)
 	connector := &Connector{
-		uri:    name,
-		driver: d,
+		uri:      name,
+		driver:   d,
+		protocol: pc,
 	}
 	return connector, nil
 }
@@ -339,6 +357,9 @@ type Conn struct {
 // context is for the preparation of the statement, it must not store the
 // context within the statement itself.
 func (c *Conn) PrepareContext(ctx context.Context, query string) (driver.Stmt, error) {
+	ctx, span := tracing.Start(ctx, "dqlite.driver.PrepareContext", query)
+	defer span.End()
+
 	stmt := &Stmt{
 		protocol: c.protocol,
 		request:  &c.request,
@@ -380,6 +401,9 @@ func (c *Conn) Prepare(query string) (driver.Stmt, error) {
 
 // ExecContext is an optional interface that may be implemented by a Conn.
 func (c *Conn) ExecContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Result, error) {
+	ctx, span := tracing.Start(ctx, "dqlite.driver.ExecContext", query)
+	defer span.End()
+
 	if int64(len(args)) > math.MaxUint32 {
 		return nil, driverError(c.log, fmt.Errorf("too many parameters (%d)", len(args)))
 	} else if len(args) > math.MaxUint8 {
@@ -416,6 +440,9 @@ func (c *Conn) Query(query string, args []driver.Value) (driver.Rows, error) {
 
 // QueryContext is an optional interface that may be implemented by a Conn.
 func (c *Conn) QueryContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
+	ctx, span := tracing.Start(ctx, "dqlite.driver.QueryContext", query)
+	defer span.End()
+
 	if int64(len(args)) > math.MaxUint32 {
 		return nil, driverError(c.log, fmt.Errorf("too many parameters (%d)", len(args)))
 	} else if len(args) > math.MaxUint8 {
@@ -576,6 +603,9 @@ func (s *Stmt) NumInput() int {
 //
 // ExecContext must honor the context timeout and return when it is canceled.
 func (s *Stmt) ExecContext(ctx context.Context, args []driver.NamedValue) (driver.Result, error) {
+	ctx, span := tracing.Start(ctx, "dqlite.driver.Stmt.ExecContext", s.sql)
+	defer span.End()
+
 	if int64(len(args)) > math.MaxUint32 {
 		return nil, driverError(s.log, fmt.Errorf("too many parameters (%d)", len(args)))
 	} else if len(args) > math.MaxUint8 {
@@ -615,6 +645,9 @@ func (s *Stmt) Exec(args []driver.Value) (driver.Result, error) {
 //
 // QueryContext must honor the context timeout and return when it is canceled.
 func (s *Stmt) QueryContext(ctx context.Context, args []driver.NamedValue) (driver.Rows, error) {
+	ctx, span := tracing.Start(ctx, "dqlite.driver.Stmt.QueryContext", s.sql)
+	defer span.End()
+
 	if int64(len(args)) > math.MaxUint32 {
 		return nil, driverError(s.log, fmt.Errorf("too many parameters (%d)", len(args)))
 	} else if len(args) > math.MaxUint8 {
@@ -641,7 +674,14 @@ func (s *Stmt) QueryContext(ctx context.Context, args []driver.NamedValue) (driv
 		return nil, driverError(s.log, err)
 	}
 
-	return &Rows{ctx: ctx, request: s.request, response: s.response, protocol: s.protocol, rows: rows}, nil
+	return &Rows{
+		ctx:      ctx,
+		request:  s.request,
+		response: s.response,
+		protocol: s.protocol,
+		rows:     rows,
+		log:      s.log,
+	}, nil
 }
 
 // Query executes a query that may return rows, such as a
@@ -807,9 +847,9 @@ func driverError(log client.LogFunc, err error) error {
 			fallthrough
 		case errIoErrLeadershipLostLegacy:
 			fallthrough
-		case errIoErrNotLeader:
+		case ErrIoErrNotLeader:
 			fallthrough
-		case errIoErrLeadershipLost:
+		case ErrIoErrLeadershipLost:
 			log(client.LogDebug, "leadership lost (%d - %s)", err.Code, err.Description)
 			return driver.ErrBadConn
 		case errNotFound:

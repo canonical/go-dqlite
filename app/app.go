@@ -13,10 +13,10 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/canonical/go-dqlite"
-	"github.com/canonical/go-dqlite/client"
-	"github.com/canonical/go-dqlite/driver"
-	"github.com/canonical/go-dqlite/internal/protocol"
+	"github.com/canonical/go-dqlite/v3"
+	"github.com/canonical/go-dqlite/v3/client"
+	"github.com/canonical/go-dqlite/v3/driver"
+	"github.com/canonical/go-dqlite/v3/internal/protocol"
 	"github.com/pkg/errors"
 	"golang.org/x/sync/semaphore"
 )
@@ -40,6 +40,7 @@ type App struct {
 	tls             *tlsSetup
 	dialFunc        client.DialFunc
 	store           client.NodeStore
+	lc              *client.Connector
 	driver          *driver.Driver
 	driverName      string
 	log             client.LogFunc
@@ -51,6 +52,7 @@ type App struct {
 	voters          int
 	standbys        int
 	roles           RolesConfig
+	options         *options
 }
 
 // New creates a new application node.
@@ -193,8 +195,10 @@ func New(dir string, options ...Option) (app *App, err error) {
 		dqlite.WithFailureDomain(o.FailureDomain),
 		dqlite.WithNetworkLatency(o.NetworkLatency),
 		dqlite.WithSnapshotParams(o.SnapshotParams),
+		dqlite.WithBlockSize(o.BlockSize),
 		dqlite.WithDiskMode(o.DiskMode),
 		dqlite.WithAutoRecovery(o.AutoRecovery),
+		dqlite.WithBusyTimeout(o.BusyTimeout.Milliseconds()),
 	)
 	if err != nil {
 		stop()
@@ -219,6 +223,7 @@ func New(dir string, options ...Option) (app *App, err error) {
 		driver.WithDialFunc(driverDial),
 		driver.WithLogFunc(o.Log),
 		driver.WithTracing(o.Tracing),
+		driver.WithConcurrentLeaderConns(o.ConcurrentLeaderConns),
 	)
 	if err != nil {
 		stop()
@@ -237,6 +242,13 @@ func New(dir string, options ...Option) (app *App, err error) {
 		nodeBindAddress = nodeBindAddress[1:]
 	}
 
+	lc := client.NewLeaderConnector(
+		store,
+		client.WithDialFunc(driverDial),
+		client.WithLogFunc(o.Log),
+		client.WithConcurrentLeaderConns(*o.ConcurrentLeaderConns),
+	)
+
 	app = &App{
 		id:              info.ID,
 		address:         info.Address,
@@ -245,17 +257,19 @@ func New(dir string, options ...Option) (app *App, err error) {
 		nodeBindAddress: nodeBindAddress,
 		store:           store,
 		dialFunc:        driverDial,
+		lc:              lc,
 		driver:          driver,
 		driverName:      driverName,
 		log:             o.Log,
 		tls:             o.TLS,
 		ctx:             ctx,
 		stop:            stop,
-		runCh:           make(chan struct{}, 0),
-		readyCh:         make(chan struct{}, 0),
+		runCh:           make(chan struct{}),
+		readyCh:         make(chan struct{}),
 		voters:          o.Voters,
 		standbys:        o.StandBys,
 		roles:           RolesConfig{Voters: o.Voters, StandBys: o.StandBys},
+		options:         o,
 	}
 
 	// Start the proxy if a TLS configuration was provided.
@@ -264,7 +278,7 @@ func New(dir string, options ...Option) (app *App, err error) {
 		if err != nil {
 			return nil, fmt.Errorf("listen to %s: %w", info.Address, err)
 		}
-		proxyCh := make(chan struct{}, 0)
+		proxyCh := make(chan struct{})
 
 		app.listener = listener
 		app.proxyCh = proxyCh
@@ -275,8 +289,7 @@ func New(dir string, options ...Option) (app *App, err error) {
 
 	} else if o.Conn != nil {
 		go func() {
-			for {
-				remote := <-o.Conn.acceptCh
+			for remote := range o.Conn.acceptCh {
 
 				// keep forward compatible
 				_, isTcp := remote.(*net.TCPConn)
@@ -303,7 +316,7 @@ func New(dir string, options ...Option) (app *App, err error) {
 		}()
 	}
 
-	go app.run(ctx, o.RolesAdjustmentFrequency, joinFileExists)
+	go app.run(ctx, o, joinFileExists)
 
 	return app, nil
 }
@@ -323,7 +336,7 @@ func (a *App) Handover(ctx context.Context) error {
 	ctx, cancel = context.WithTimeout(ctx, time.Minute)
 	defer cancel()
 
-	cli, err := a.Leader(ctx)
+	cli, err := a.FindLeader(ctx)
 	if err != nil {
 		return fmt.Errorf("find leader: %w", err)
 	}
@@ -365,7 +378,7 @@ func (a *App) Handover(ctx context.Context) error {
 			return fmt.Errorf("cluster servers: %w", err)
 		}
 		changes := a.makeRolesChanges(nodes)
-		voters := changes.list(client.Voter, true, nil)
+		voters := changes.List(client.Voter, true, nil)
 
 		for i, voter := range voters {
 			if voter.Address == a.address {
@@ -377,7 +390,7 @@ func (a *App) Handover(ctx context.Context) error {
 					return fmt.Errorf("transfer leadership: %w", err)
 				}
 			}
-			cli, err = a.Leader(ctx)
+			cli, err = a.FindLeader(ctx)
 			if err != nil {
 				return fmt.Errorf("find new leader: %w", err)
 			}
@@ -465,7 +478,7 @@ func (a *App) Open(ctx context.Context, database string) (*sql.DB, error) {
 		return nil, err
 	}
 
-	for i := 0; i < 60; i++ {
+	for range 60 {
 		err = db.PingContext(ctx)
 		if err == nil {
 			break
@@ -483,9 +496,22 @@ func (a *App) Open(ctx context.Context, database string) (*sql.DB, error) {
 	return db, nil
 }
 
-// Leader returns a client connected to the current cluster leader, if any.
-func (a *App) Leader(ctx context.Context) (*client.Client, error) {
-	return client.FindLeader(ctx, a.store, a.clientOptions()...)
+// Leader returns a client connected to the cluster leader.
+//
+// Prefer to use FindLeader instead unless you need to pass custom options.
+func (a *App) Leader(ctx context.Context, options ...client.Option) (*client.Client, error) {
+	allOptions := a.clientOptions()
+	allOptions = append(allOptions, options...)
+
+	return client.FindLeader(ctx, a.store, allOptions...)
+}
+
+// FindLeader returns a client connected to the cluster leader.
+//
+// Compared to Leader, this method avoids opening extra connections int many
+// cases, but doesn't accept custom options.
+func (a *App) FindLeader(ctx context.Context) (*client.Client, error) {
+	return a.lc.Connect(ctx)
 }
 
 // Client returns a client connected to the local node.
@@ -525,7 +551,7 @@ func (a *App) proxy() {
 
 // Run background tasks. The join flag is true if the node is a brand new one
 // and should join the cluster.
-func (a *App) run(ctx context.Context, frequency time.Duration, join bool) {
+func (a *App) run(ctx context.Context, options *options, join bool) {
 	defer close(a.runCh)
 
 	delay := time.Duration(0)
@@ -540,7 +566,7 @@ func (a *App) run(ctx context.Context, frequency time.Duration, join bool) {
 			}
 			return
 		case <-time.After(delay):
-			cli, err := a.Leader(ctx)
+			cli, err := a.FindLeader(ctx)
 			if err != nil {
 				continue
 			}
@@ -584,7 +610,7 @@ func (a *App) run(ctx context.Context, frequency time.Duration, join bool) {
 					continue
 				}
 				ready = true
-				delay = frequency
+				delay = options.RolesAdjustmentFrequency
 				close(a.readyCh)
 				cli.Close()
 				continue
@@ -595,6 +621,19 @@ func (a *App) run(ctx context.Context, frequency time.Duration, join bool) {
 			if err := a.maybeAdjustRoles(ctx, cli); err != nil {
 				a.warn("adjust roles: %v", err)
 			}
+
+			leader, err := cli.Leader(ctx)
+			if err != nil {
+				a.error("fetch leader info: %v", err)
+				cli.Close()
+				continue
+			}
+
+			err = options.OnRolesAdjustment(*leader, servers)
+			if err != nil {
+				a.warn("roles adjustment hook: %v", err)
+			}
+
 			cli.Close()
 		}
 	}
@@ -721,21 +760,26 @@ func (a *App) makeRolesChanges(nodes []client.NodeInfo) RolesChanges {
 
 // Return the options to use for client.FindLeader() or client.New()
 func (a *App) clientOptions() []client.Option {
-	return []client.Option{client.WithDialFunc(a.dialFunc), client.WithLogFunc(a.log)}
+	return []client.Option{
+		client.WithDialFunc(a.dialFunc),
+		client.WithLogFunc(a.log),
+		client.WithConcurrentLeaderConns(*a.options.ConcurrentLeaderConns),
+	}
 }
 
-func (a *App) debug(format string, args ...interface{}) {
+func (a *App) debug(format string, args ...any) {
 	a.log(client.LogDebug, format, args...)
 }
 
-func (a *App) info(format string, args ...interface{}) {
+//lint:ignore U1000 not currently used but preserved for consistency
+func (a *App) info(format string, args ...any) {
 	a.log(client.LogInfo, format, args...)
 }
 
-func (a *App) warn(format string, args ...interface{}) {
+func (a *App) warn(format string, args ...any) {
 	a.log(client.LogWarn, format, args...)
 }
 
-func (a *App) error(format string, args ...interface{}) {
+func (a *App) error(format string, args ...any) {
 	a.log(client.LogError, format, args...)
 }

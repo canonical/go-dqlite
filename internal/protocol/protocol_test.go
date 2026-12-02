@@ -5,8 +5,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/canonical/go-dqlite/internal/protocol"
-	"github.com/canonical/go-dqlite/logging"
+	"github.com/canonical/go-dqlite/v3/internal/protocol"
+	"github.com/canonical/go-dqlite/v3/logging"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -33,8 +33,7 @@ import (
 
 // Test sending a request that needs to be written into the dynamic buffer.
 func TestProtocol_RequestWithDynamicBuffer(t *testing.T) {
-	p, cleanup := newProtocol(t)
-	defer cleanup()
+	p := newProtocol(t)
 
 	request, response := newMessagePair(64, 64)
 
@@ -57,8 +56,7 @@ CREATE TABLE baz (n INT);
 }
 
 func TestProtocol_Prepare(t *testing.T) {
-	c, cleanup := newProtocol(t)
-	defer cleanup()
+	c := newProtocol(t)
 
 	request, response := newMessagePair(64, 64)
 
@@ -141,31 +139,30 @@ func TestProtocol_Query(t *testing.T) {
 }
 */
 
-func newProtocol(t *testing.T) (*protocol.Protocol, func()) {
+func newProtocol(t *testing.T) *protocol.Protocol {
 	t.Helper()
 
-	address, serverCleanup := newNode(t, 0)
+	address := newNode(t, 0)
 
 	store := newStore(t, []string{address})
 	config := protocol.Config{
 		AttemptTimeout: 100 * time.Millisecond,
 		BackoffFactor:  time.Millisecond,
 	}
-	connector := protocol.NewConnector(0, store, config, logging.Test(t))
+	connector := protocol.NewLeaderConnector(store, config, logging.Test(t))
 
 	ctx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
 	defer cancel()
 
-	client, err := connector.Connect(ctx)
+	proto, err := connector.Connect(ctx)
 
 	require.NoError(t, err)
 
-	cleanup := func() {
-		client.Close()
-		serverCleanup()
-	}
+	t.Cleanup(func() {
+		proto.Close()
+	})
 
-	return client, cleanup
+	return proto
 }
 
 // Perform a client call.

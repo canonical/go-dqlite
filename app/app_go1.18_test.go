@@ -1,5 +1,4 @@
 //go:build go1.18
-// +build go1.18
 
 package app_test
 
@@ -9,8 +8,8 @@ package app_test
 // 	"net"
 // 	"testing"
 
-// 	"github.com/canonical/go-dqlite/app"
-// 	"github.com/canonical/go-dqlite/client"
+// 	"github.com/canonical/go-dqlite/v3/app"
+// 	"github.com/canonical/go-dqlite/v3/client"
 // 	"github.com/quic-go/quic-go"
 // 	"github.com/stretchr/testify/assert"
 // 	"github.com/stretchr/testify/require"

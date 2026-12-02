@@ -62,6 +62,59 @@ static void setInfo(dqlite_node_info_ext *infos, unsigned i, dqlite_node_id id,
 	info->dqlite_role = role;
 }
 
+__attribute__((weak))
+int dqlite_node_set_auto_recovery(dqlite_node *t, bool on);
+
+static int setAutoRecovery(dqlite_node *t, bool on) {
+	if (dqlite_node_set_auto_recovery == NULL) {
+		return DQLITE_ERROR;
+	}
+	return dqlite_node_set_auto_recovery(t, on);
+}
+
+#if (DQLITE_VERSION_NUMBER < 11800)
+enum {
+	DQLITE_SNAPSHOT_TRAILING_STATIC = 0,
+	DQLITE_SNAPSHOT_TRAILING_DYNAMIC = 1,
+};
+#endif
+
+__attribute__((weak))
+int dqlite_node_set_snapshot_params_v2(dqlite_node *n, unsigned snapshot_threshold, unsigned snapshot_trailing, int trailing_strategy);
+
+static int setSnapshotParameters(dqlite_node *n, unsigned snapshot_threshold, unsigned snapshot_trailing, int trailing_strategy) {
+	if (dqlite_node_set_snapshot_params_v2) {
+		return dqlite_node_set_snapshot_params_v2(n, snapshot_threshold, snapshot_trailing, trailing_strategy);
+	} else if (trailing_strategy == DQLITE_SNAPSHOT_TRAILING_STATIC) {
+	 	return dqlite_node_set_snapshot_params(n, snapshot_threshold, snapshot_trailing);
+	} else {
+	 	return DQLITE_ERROR;
+	}
+}
+
+__attribute__((weak))
+int dqlite_node_enable_disk_mode(dqlite_node *n);
+
+static int dqliteNodeEnableDiskMode(dqlite_node *n) {
+	if (dqlite_node_enable_disk_mode) {
+		return dqlite_node_enable_disk_mode(n);
+	}
+	return DQLITE_ERROR;
+}
+
+__attribute__((weak))
+int dqlite_node_set_busy_timeout(dqlite_node *n, unsigned msecs);
+
+static int setBusyTimeout(dqlite_node *n, unsigned msecs) {
+	if (dqlite_node_set_busy_timeout) {
+		return dqlite_node_set_busy_timeout(n, msecs);
+	}
+	if (msecs == 0) {
+		return 0;
+	}
+	return DQLITE_ERROR;
+}
+
 */
 import "C"
 import (
@@ -73,7 +126,7 @@ import (
 	"time"
 	"unsafe"
 
-	"github.com/canonical/go-dqlite/internal/protocol"
+	"github.com/canonical/go-dqlite/v3/internal/protocol"
 )
 
 type Node struct {
@@ -82,9 +135,17 @@ type Node struct {
 	cancel context.CancelFunc
 }
 
+type TrailingStrategy int
+
+const (
+	TrailingStrategyStatic  TrailingStrategy = C.DQLITE_SNAPSHOT_TRAILING_STATIC
+	TrailingStrategyDynamic TrailingStrategy = C.DQLITE_SNAPSHOT_TRAILING_DYNAMIC
+)
+
 type SnapshotParams struct {
 	Threshold uint64
 	Trailing  uint64
+	Strategy  TrailingStrategy
 }
 
 // Initializes state.
@@ -95,12 +156,12 @@ func init() {
 
 // NewNode creates a new Node instance.
 func NewNode(ctx context.Context, id uint64, address string, dir string) (*Node, error) {
-	requiredVersion := dqliteMajorVersion*100 + dqliteMinorVersion
 	// Remove the patch version, as patch versions should be compatible.
-	runtimeVersion := int(C.dqlite_version_number()) / 100
-	if requiredVersion > runtimeVersion {
+	if DqliteVersion < DqliteMinSupportedVersion {
+		requiredMajor, requiredMinor, _ := versionComponents(DqliteMinSupportedVersion)
+		runtimeMajor, runtimeMinor, _ := versionComponents(DqliteMinSupportedVersion)
 		return nil, fmt.Errorf("version mismatch: required version(%d.%d.x) current version(%d.%d.x)",
-			dqliteMajorVersion, dqliteMinorVersion, runtimeVersion/100, runtimeVersion%100)
+			requiredMajor, requiredMinor, runtimeMajor, runtimeMinor)
 	}
 
 	var server *C.dqlite_node
@@ -160,7 +221,8 @@ func (s *Node) SetSnapshotParams(params SnapshotParams) error {
 	server := (*C.dqlite_node)(unsafe.Pointer(s.node))
 	cthreshold := C.unsigned(params.Threshold)
 	ctrailing := C.unsigned(params.Trailing)
-	if rc := C.dqlite_node_set_snapshot_params(server, cthreshold, ctrailing); rc != 0 {
+	cstrategy := C.int(params.Strategy)
+	if rc := C.setSnapshotParameters(server, cthreshold, ctrailing, cstrategy); rc != 0 {
 		return fmt.Errorf("failed to set snapshot params")
 	}
 	return nil
@@ -175,9 +237,27 @@ func (s *Node) SetFailureDomain(code uint64) error {
 	return nil
 }
 
+func (s *Node) SetBusyTimeout(milliseconds uint64) error {
+	server := (*C.dqlite_node)(unsafe.Pointer(s.node))
+	ctimeout := C.unsigned(milliseconds)
+	if rc := C.setBusyTimeout(server, ctimeout); rc != 0 {
+		return fmt.Errorf("failed to set busy timeout")
+	}
+	return nil
+}
+
+func (s *Node) SetBlockSize(size uint) error {
+	server := (*C.dqlite_node)(unsafe.Pointer(s.node))
+	csize := C.size_t(size)
+	if rc := C.dqlite_node_set_block_size(server, csize); rc != 0 {
+		return fmt.Errorf("set block size: %d", rc)
+	}
+	return nil
+}
+
 func (s *Node) EnableDiskMode() error {
 	server := (*C.dqlite_node)(unsafe.Pointer(s.node))
-	if rc := C.dqlite_node_enable_disk_mode(server); rc != 0 {
+	if rc := C.dqliteNodeEnableDiskMode(server); rc != 0 {
 		return fmt.Errorf("failed to set disk mode")
 	}
 	return nil
@@ -185,7 +265,7 @@ func (s *Node) EnableDiskMode() error {
 
 func (s *Node) SetAutoRecovery(on bool) error {
 	server := (*C.dqlite_node)(unsafe.Pointer(s.node))
-	if rc := C.dqlite_node_set_auto_recovery(server, C.bool(on)); rc != 0 {
+	if rc := C.setAutoRecovery(server, C.bool(on)); rc != 0 {
 		return fmt.Errorf("failed to set auto-recovery behavior")
 	}
 	return nil
@@ -222,7 +302,7 @@ func (s *Node) Close() {
 
 // Remark that Recover doesn't take the node role into account
 func (s *Node) Recover(cluster []protocol.NodeInfo) error {
-	for i, _ := range cluster {
+	for i := range cluster {
 		cluster[i].Role = protocol.Voter
 	}
 	return s.RecoverExt(cluster)
@@ -242,9 +322,20 @@ func (s *Node) RecoverExt(cluster []protocol.NodeInfo) error {
 		C.setInfo(infos, C.unsigned(i), cid, caddress, crole)
 	}
 	if rc := C.dqlite_node_recover_ext(server, infos, n); rc != 0 {
-		return fmt.Errorf("recover failed with error code %d", rc)
+		errmsg := C.GoString(C.dqlite_node_errmsg(server))
+		return fmt.Errorf("recover failed with error code %d, error details: %s", rc, errmsg)
 	}
 	return nil
+}
+
+func (s *Node) DescribeLastEntry() (uint64, uint64, error) {
+	server := (*C.dqlite_node)(unsafe.Pointer(s.node))
+	index := C.uint64_t(0)
+	term := C.uint64_t(0)
+	if rc := C.dqlite_node_describe_last_entry(server, &index, &term); rc != 0 {
+		return 0, 0, fmt.Errorf("dqlite_node_describe_last_entry failed with error code %d", rc)
+	}
+	return uint64(index), uint64(term), nil
 }
 
 // GenerateID generates a unique ID for a server.

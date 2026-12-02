@@ -1,51 +1,57 @@
 name: Build PPA source packages
 on:
-  - push
+  release:
+    types: [published]
+    branches: [v3]
 jobs:
   build:
+    runs-on: ubuntu-22.04
+    environment:
+      name: ppa
     strategy:
       fail-fast: false
       matrix:
         target:
-          - focal
           - jammy
-          - kinetic
-    runs-on: ubuntu-20.04
+          - noble
+          - resolute
+          - stonking
     steps:
-    - name: Clone the repositories
-      run: |
-          git clone https://github.com/canonical/go-dqlite
-          git clone https://github.com/canonical/dqlite-ppa -b go-dqlite --depth 1
+    - uses: actions/checkout@v7
+      with:
+        fetch-depth: 0
+        fetch-tags: true
 
     - name: Setup dependencies
       run: |
           sudo apt-get update -qq
-          sudo apt-get install -qq debhelper devscripts dh-golang
+          sudo apt-get install -qq debhelper devscripts dh-golang gnupg
+
+    - name: Setup GPG signing key
+      env:
+          PPA_SECRET_KEY: ${{ secrets.PPA_SECRET_KEY }}
+      run: |
+          echo "$PPA_SECRET_KEY" > private-key.asc
+          gpg --import --batch private-key.asc
+          rm -f private-key.asc
 
     - name: Build source package
       env:
         DEBFULLNAME: "Github Actions"
-        DEBEMAIL: "noreply@linuxcontainers.org"
+        DEBEMAIL: "dqlitebot@lists.canonical.com"
         TARGET: ${{ matrix.target }}
       run: |
-          cp -R dqlite-ppa/debian go-dqlite/
-          cd go-dqlite/
           go mod vendor
           VERSION="$(git describe --tags | sed -e "s/^v//" -e "s/-/+git/")"
           dch --create \
             --distribution ${TARGET} \
-            --package go-dqlite \
+            --package go-dqlite-v3 \
             --newversion ${VERSION}~${TARGET}1 \
             "Automatic build from Github"
-          debuild -S -sa -us -uc -d
+          debuild -S -sa -d -k${{ vars.PPA_PUBLIC_KEY }}
 
-    - name: Upload artifacts
-      uses: actions/upload-artifact@v3
-      with:
-        name: debian-${{ matrix.target }}
-        if-no-files-found: error
-        path: |
-          *.buildinfo
-          *.changes
-          *.dsc
-          *.tar.*
+    - name: Upload to Launchpad
+      run: |
+          cd ..
+          shopt -s globstar
+          dput -U -u ppa:dqlite/dev **/*.changes

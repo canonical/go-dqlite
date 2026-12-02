@@ -2,10 +2,9 @@ package app_test
 
 import (
 	"fmt"
-	"io/ioutil"
 	"os"
 
-	"github.com/canonical/go-dqlite/app"
+	"github.com/canonical/go-dqlite/v3/app"
 )
 
 // To start the first node of a dqlite cluster for the first time, its network
@@ -16,7 +15,7 @@ import (
 //
 // The very first node has always the same ID (dqlite.BootstrapID).
 func Example() {
-	dir, err := ioutil.TempDir("", "dqlite-app-example-")
+	dir, err := os.MkdirTemp("", "dqlite-app-example-")
 	if err != nil {
 		return
 	}
@@ -55,19 +54,19 @@ func Example() {
 //
 // Each additional node will be automatically assigned a unique ID.
 func ExampleWithCluster() {
-	dir1, err := ioutil.TempDir("", "dqlite-app-example-")
+	dir1, err := os.MkdirTemp("", "dqlite-app-example-")
 	if err != nil {
 		return
 	}
 	defer os.RemoveAll(dir1)
 
-	dir2, err := ioutil.TempDir("", "dqlite-app-example-")
+	dir2, err := os.MkdirTemp("", "dqlite-app-example-")
 	if err != nil {
 		return
 	}
 	defer os.RemoveAll(dir2)
 
-	dir3, err := ioutil.TempDir("", "dqlite-app-example-")
+	dir3, err := os.MkdirTemp("", "dqlite-app-example-")
 	if err != nil {
 		return
 	}

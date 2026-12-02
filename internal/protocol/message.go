@@ -49,7 +49,7 @@ func (m *Message) reset() {
 	m.mtype = 0
 	m.schema = 0
 	m.extra = 0
-	for i := 0; i < messageHeaderSize; i++ {
+	for i := range messageHeaderSize {
 		m.header[i] = 0
 	}
 	m.body.Offset = 0
@@ -322,18 +322,9 @@ func (m *Message) getString() string {
 func (m *Message) getBlob() []byte {
 	size := m.getUint64()
 	data := make([]byte, size)
-	for i := range data {
-		data[i] = m.getUint8()
-	}
-	pad := 0
-	if (size % messageWordSize) != 0 {
-		// Account for padding
-		pad = int(messageWordSize - (size % messageWordSize))
-	}
-	// Consume padding
-	for i := 0; i < pad; i++ {
-		m.getUint8()
-	}
+	b := m.bufferForGet()
+	defer b.Advance(int(alignUp(size, messageWordSize)))
+	copy(data, b.Bytes[b.Offset:])
 	return data
 }
 
@@ -343,14 +334,6 @@ func (m *Message) getUint8() uint8 {
 	defer b.Advance(1)
 
 	return b.Bytes[b.Offset]
-}
-
-// Read a 2-byte word from the message body.
-func (m *Message) getUint16() uint16 {
-	b := m.bufferForGet()
-	defer b.Advance(2)
-
-	return binary.LittleEndian.Uint16(b.Bytes[b.Offset:])
 }
 
 // Read a 4-byte word from the message body.
@@ -494,10 +477,10 @@ func (r *Rows) columnTypes(save bool) ([]uint8, error) {
 
 	headerSize := (headerBits + padBits) / messageWordBits * messageWordSize
 
-	for i := 0; i < headerSize; i++ {
+	for i := range headerSize {
 		slot := r.message.getUint8()
 
-		if slot == 0xee {
+		if slot == rowsPartMarker {
 			// More rows are available.
 			if save {
 				r.message.bufferForGet().Advance(-(i + 1))
@@ -505,7 +488,7 @@ func (r *Rows) columnTypes(save bool) ([]uint8, error) {
 			return r.types, ErrRowsPart
 		}
 
-		if slot == 0xff {
+		if slot == rowsDoneMarker {
 			// Rows EOF marker
 			if save {
 				r.message.bufferForGet().Advance(-(i + 1))
@@ -595,13 +578,14 @@ func (r *Rows) Close() error {
 	var err error
 	if !r.message.hasBeenConsumed() {
 		slot := r.message.lastByte()
-		if slot == 0xee {
+		switch slot {
+		case rowsPartMarker:
 			// More rows are available.
 			err = ErrRowsPart
-		} else if slot == 0xff {
+		case rowsDoneMarker:
 			// Rows EOF marker
 			err = io.EOF
-		} else {
+		default:
 			err = fmt.Errorf("unexpected end of message")
 		}
 	}
@@ -638,6 +622,8 @@ const (
 	messageWordBits                 = messageWordSize * 8
 	messageHeaderSize               = messageWordSize
 	messageMaxConsecutiveEmptyReads = 100
+	rowsPartMarker                  = 0xEE
+	rowsDoneMarker                  = 0xFF
 )
 
 var iso8601Formats = []string{
@@ -683,4 +669,9 @@ func (r *Rows) ColumnTypes() ([]string, error) {
 	}
 
 	return kinds, err
+}
+
+// alignUp rounds n up to a multiple of a. a must be a power of 2.
+func alignUp(n, a uint64) uint64 {
+	return (n + a - 1) &^ (a - 1)
 }
