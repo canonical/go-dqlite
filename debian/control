@@ -4,7 +4,7 @@ Priority: optional
 Maintainer: Marco Manino <marco.manino@canonical.com>
 Build-Depends: debhelper (>= 10),
                dh-golang,
-               golang-go (>= 2:1.23~) | golang-1.23-go,
+               golang-go (>= 2:1.27~) | golang-1.26-go (>= 1.26.8~),
                pkg-config,
                libdqlite-dev
 Homepage: https://github.com/canonical/go-dqlite
