@@ -92,7 +92,7 @@ func main() {
 			}
 
 			if len(args) > 1 {
-				for _, input := range strings.Split(args[1], ";") {
+				for input := range strings.SplitSeq(args[1], ";") {
 					ctx, cancel := context.WithTimeout(context.Background(), time.Duration(timeoutMsec)*time.Millisecond)
 					defer cancel()
 					result, err := sh.Process(ctx, input)
