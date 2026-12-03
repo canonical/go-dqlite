@@ -181,7 +181,7 @@ func (c *Connector) Connect(ctx context.Context) (*Protocol, error) {
 
 	var protocol *Protocol
 	err := retry.Retry(func(attempt uint) error {
-		log := func(l logging.Level, format string, a ...interface{}) {
+		log := func(l logging.Level, format string, a ...any) {
 			format = fmt.Sprintf("attempt %d: ", attempt) + format
 			c.log(l, format, a...)
 		}
@@ -345,7 +345,7 @@ func (c *Connector) connectAttemptOne(
 	address string,
 	origLog logging.Func,
 ) (*Protocol, string, error) {
-	log := func(l logging.Level, format string, a ...interface{}) {
+	log := func(l logging.Level, format string, a ...any) {
 		format = fmt.Sprintf("server %s: ", address) + format
 		origLog(l, format, a...)
 	}

@@ -2,12 +2,11 @@ package client
 
 import (
 	"context"
-	"io/ioutil"
 	"os"
 	"sync"
 
 	"github.com/google/renameio"
-	"gopkg.in/yaml.v2"
+	"go.yaml.in/yaml/v3"
 
 	"github.com/canonical/go-dqlite/v3/internal/protocol"
 )
@@ -45,7 +44,7 @@ func NewYamlNodeStore(path string) (*YamlNodeStore, error) {
 			return nil, err
 		}
 	} else {
-		data, err := ioutil.ReadFile(path)
+		data, err := os.ReadFile(path)
 		if err != nil {
 			return nil, err
 		}

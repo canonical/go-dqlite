@@ -49,7 +49,7 @@ func (m *Message) reset() {
 	m.mtype = 0
 	m.schema = 0
 	m.extra = 0
-	for i := 0; i < messageHeaderSize; i++ {
+	for i := range messageHeaderSize {
 		m.header[i] = 0
 	}
 	m.body.Offset = 0
@@ -477,10 +477,10 @@ func (r *Rows) columnTypes(save bool) ([]uint8, error) {
 
 	headerSize := (headerBits + padBits) / messageWordBits * messageWordSize
 
-	for i := 0; i < headerSize; i++ {
+	for i := range headerSize {
 		slot := r.message.getUint8()
 
-		if slot == 0xee {
+		if slot == rowsPartMarker {
 			// More rows are available.
 			if save {
 				r.message.bufferForGet().Advance(-(i + 1))
@@ -488,7 +488,7 @@ func (r *Rows) columnTypes(save bool) ([]uint8, error) {
 			return r.types, ErrRowsPart
 		}
 
-		if slot == 0xff {
+		if slot == rowsDoneMarker {
 			// Rows EOF marker
 			if save {
 				r.message.bufferForGet().Advance(-(i + 1))
@@ -578,13 +578,14 @@ func (r *Rows) Close() error {
 	var err error
 	if !r.message.hasBeenConsumed() {
 		slot := r.message.lastByte()
-		if slot == 0xee {
+		switch slot {
+		case rowsPartMarker:
 			// More rows are available.
 			err = ErrRowsPart
-		} else if slot == 0xff {
+		case rowsDoneMarker:
 			// Rows EOF marker
 			err = io.EOF
-		} else {
+		default:
 			err = fmt.Errorf("unexpected end of message")
 		}
 	}
@@ -621,6 +622,8 @@ const (
 	messageWordBits                 = messageWordSize * 8
 	messageHeaderSize               = messageWordSize
 	messageMaxConsecutiveEmptyReads = 100
+	rowsPartMarker                  = 0xEE
+	rowsDoneMarker                  = 0xFF
 )
 
 var iso8601Formats = []string{

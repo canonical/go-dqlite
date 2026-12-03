@@ -6,7 +6,6 @@ import (
 	"crypto/x509"
 	"fmt"
 	"io"
-	"io/ioutil"
 	"os"
 	"strings"
 	"time"
@@ -72,7 +71,7 @@ func main() {
 					return err
 				}
 
-				data, err := ioutil.ReadFile(crt)
+				data, err := os.ReadFile(crt)
 				if err != nil {
 					return err
 				}
@@ -93,7 +92,7 @@ func main() {
 			}
 
 			if len(args) > 1 {
-				for _, input := range strings.Split(args[1], ";") {
+				for input := range strings.SplitSeq(args[1], ";") {
 					ctx, cancel := context.WithTimeout(context.Background(), time.Duration(timeoutMsec)*time.Millisecond)
 					defer cancel()
 					result, err := sh.Process(ctx, input)
