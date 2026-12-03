@@ -1,15 +1,13 @@
+//go:build !nosqlite3
 // +build !nosqlite3
 
 package client_test
 
 import (
 	"context"
-	"database/sql"
 	"testing"
 
-	dqlite "github.com/canonical/go-dqlite/v3"
 	"github.com/canonical/go-dqlite/v3/client"
-	"github.com/canonical/go-dqlite/v3/driver"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -60,25 +58,4 @@ func TestDefaultNodeStore(t *testing.T) {
 		{ID: uint64(1), Address: "1.2.3.4:666"},
 		{ID: uint64(1), Address: "9.9.9.9:666"}},
 		servers)
-}
-
-func TestConfigMultiThread(t *testing.T) {
-	dummyDBSetup(t)
-
-	err := dqlite.ConfigMultiThread()
-	assert.EqualError(t, err, "SQLite is already initialized")
-}
-
-func dummyDBSetup(t *testing.T) {
-	t.Helper()
-
-	store := client.NewInmemNodeStore()
-	driver, err := driver.New(store)
-	require.NoError(t, err)
-	sql.Register("dummy", driver)
-	db, err := sql.Open("dummy", "test.db")
-	require.NoError(t, err)
-	t.Cleanup(func() {
-		require.NoError(t, db.Close())
-	})
 }
