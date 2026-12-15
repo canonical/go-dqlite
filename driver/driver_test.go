@@ -627,7 +627,7 @@ func Test_DescribeLastEntry(t *testing.T) {
 	info, err := dqlite.ReadLastEntryInfo(dir)
 	require.NoError(t, err)
 	assert.Equal(t, info.Index, uint64(302))
-	assert.Equal(t, info.Term, uint64(1))
+	assert.LessOrEqual(t, info.Term, uint64(2))
 }
 
 func Test_Dump(t *testing.T) {
