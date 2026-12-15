@@ -27,6 +27,9 @@ import (
 //
 // In case of errors, details are returned.
 func proxy(ctx context.Context, remote net.Conn, local net.Conn, config *tls.Config) error {
+	defer func() { remote.Close() }()
+	defer local.Close()
+
 	tcp, err := tryExtractTCPConn(remote)
 	if err == nil {
 		if err := setKeepalive(tcp); err != nil {
@@ -41,6 +44,13 @@ func proxy(ctx context.Context, remote net.Conn, local net.Conn, config *tls.Con
 			remote = tls.Client(remote, config)
 		}
 	}
+
+	// Cancel both copies, including when one is waiting for the other.
+	stop := context.AfterFunc(ctx, func() {
+		remote.Close()
+		local.Close()
+	})
+	defer stop()
 
 	remoteToLocal := make(chan error)
 	localToRemote := make(chan error)
@@ -61,9 +71,6 @@ func proxy(ctx context.Context, remote net.Conn, local net.Conn, config *tls.Con
 
 	select {
 	case <-ctx.Done():
-		// Force closing, ignore errors.
-		remote.Close()
-		local.Close()
 		<-remoteToLocal
 		<-localToRemote
 	case err := <-remoteToLocal:
@@ -74,8 +81,6 @@ func proxy(ctx context.Context, remote net.Conn, local net.Conn, config *tls.Con
 		if err := <-localToRemote; err != nil {
 			errs[1] = fmt.Errorf("local -> remote: %v", err)
 		}
-		remote.Close()
-		local.Close()
 	case err := <-localToRemote:
 		if err != nil {
 			errs[0] = fmt.Errorf("local -> remote: %v", err)
@@ -88,8 +93,6 @@ func proxy(ctx context.Context, remote net.Conn, local net.Conn, config *tls.Con
 		if err := <-remoteToLocal; err != nil {
 			errs[1] = fmt.Errorf("remote -> local: %v", err)
 		}
-		remote.Close()
-		local.Close()
 
 	}
 
