@@ -218,13 +218,16 @@ func New(dir string, options ...Option) (app *App, err error) {
 		driverDial = o.Conn.dialFunc
 	}
 
-	driver, err := driver.New(
-		store,
+	driverOptions := []driver.Option{
 		driver.WithDialFunc(driverDial),
 		driver.WithLogFunc(o.Log),
 		driver.WithTracing(o.Tracing),
 		driver.WithConcurrentLeaderConns(o.ConcurrentLeaderConns),
-	)
+	}
+	if o.StatementCacheCapacity != nil {
+		driverOptions = append(driverOptions, driver.WithStatementCacheCapacity(*o.StatementCacheCapacity))
+	}
+	driver, err := driver.New(store, driverOptions...)
 	if err != nil {
 		stop()
 		return nil, fmt.Errorf("create driver: %w", err)

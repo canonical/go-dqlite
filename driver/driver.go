@@ -271,7 +271,7 @@ func defaultOptions() *options {
 		Dial:                   client.DefaultDialFunc,
 		Tracing:                client.LogNone,
 		ConcurrentLeaderConns:  &maxConns,
-		StatementCacheCapacity: 100,
+		StatementCacheCapacity: 0,
 	}
 }
 

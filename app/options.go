@@ -164,6 +164,17 @@ func WithTracing(level client.LogLevel) Option {
 	}
 }
 
+// WithStatementCacheCapacity sets the maximum number of prepared statements
+// retained by each SQL connection. A capacity of zero disables caching;
+// negative capacities are rejected by New.
+//
+// If not set, the driver's default capacity is used.
+func WithStatementCacheCapacity(capacity int) Option {
+	return func(options *options) {
+		options.StatementCacheCapacity = &capacity
+	}
+}
+
 // WithFailureDomain sets the node's failure domain.
 //
 // Failure domains are taken into account when deciding which nodes to promote
@@ -258,6 +269,7 @@ type options struct {
 	Cluster                  []string
 	Log                      client.LogFunc
 	Tracing                  client.LogLevel
+	StatementCacheCapacity   *int
 	TLS                      *tlsSetup
 	Conn                     *connSetup
 	Voters                   int
