@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+add-apt-repository -y ppa:dqlite/dev
+apt-get update
+apt-get install -y libdqlite1.18-unstable-dev

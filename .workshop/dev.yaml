@@ -4,6 +4,7 @@ sdks:
   - name: go
     channel: 1.26/stable
   - name: omp
+  - name: project-dqlite
 actions:
   build: |
     go build
