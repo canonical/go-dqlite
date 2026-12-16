@@ -1116,6 +1116,69 @@ func TestExternalConnWithPipe(t *testing.T) {
 	assert.Equal(t, client.Voter, cluster[2].Role)
 }
 
+func TestExternalConnFailures(t *testing.T) {
+	acceptCh := make(chan net.Conn)
+	t.Cleanup(func() { close(acceptCh) })
+	dialFunc := func(ctx context.Context, _ string) (net.Conn, error) {
+		local, remote := net.Pipe()
+		select {
+		case acceptCh <- remote:
+			return local, nil
+		case <-ctx.Done():
+			local.Close()
+			remote.Close()
+			return nil, ctx.Err()
+		}
+	}
+	a := newAppWithNoTLS(t, app.WithAddress("first"), app.WithExternalConn(dialFunc, acceptCh))
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	require.NoError(t, a.Ready(ctx))
+
+	checkCluster := func() {
+		t.Helper()
+		cli, err := a.Leader(ctx)
+		require.NoError(t, err)
+		defer cli.Close()
+		nodes, err := cli.Cluster(ctx)
+		require.NoError(t, err)
+		require.Equal(t, []client.NodeInfo{{ID: a.ID(), Address: "first", Role: client.Voter}}, nodes)
+	}
+	send := func(conn net.Conn) {
+		t.Helper()
+		select {
+		case acceptCh <- conn:
+		case <-ctx.Done():
+			conn.Close()
+			t.Fatal(ctx.Err())
+		}
+	}
+
+	// A closed TCP connection deterministically fails the upgrade-header write.
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	defer listener.Close()
+	peer, err := net.Dial("tcp", listener.Addr().String())
+	require.NoError(t, err)
+	defer peer.Close()
+	remote, err := listener.Accept()
+	require.NoError(t, err)
+	require.NoError(t, remote.Close())
+	send(remote)
+	checkCluster()
+
+	// Close joins the receiver without closing the caller-owned channel.
+	require.NoError(t, a.Close())
+	local, remote := net.Pipe()
+	defer local.Close()
+	defer remote.Close()
+	select {
+	case acceptCh <- remote:
+		t.Fatal("external receiver is still running after Close")
+	default:
+	}
+}
+
 func TestParallelNewApp(t *testing.T) {
 	t.Parallel()
 	for i := range 100 {

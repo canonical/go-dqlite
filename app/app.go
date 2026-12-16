@@ -2,7 +2,6 @@ package app
 
 import (
 	"context"
-	"crypto/tls"
 	"database/sql"
 	"fmt"
 	"net"
@@ -46,7 +45,7 @@ type App struct {
 	log             client.LogFunc
 	ctx             context.Context
 	stop            context.CancelFunc // Signal App.run() to stop.
-	proxyCh         chan struct{}      // Waits for App.proxy() to return.
+	proxyCh         chan struct{}      // Waits for incoming forwarding to stop.
 	runCh           chan struct{}      // Waits for App.run() to return.
 	readyCh         chan struct{}      // Waits for startup tasks
 	voters          int
@@ -288,32 +287,8 @@ func New(dir string, options ...Option) (app *App, err error) {
 		cleanups = append(cleanups, func() { listener.Close(); <-proxyCh })
 
 	} else if o.Conn != nil {
-		go func() {
-			for remote := range o.Conn.acceptCh {
-
-				// keep forward compatible
-				_, isTcp := remote.(*net.TCPConn)
-				_, isTLS := remote.(*tls.Conn)
-
-				if isTcp || isTLS {
-					// Write the status line and upgrade header by hand since w.WriteHeader() would fail after Hijack().
-					data := []byte("HTTP/1.1 101 Switching Protocols\r\nUpgrade: dqlite\r\n\r\n")
-					n, err := remote.Write(data)
-					if err != nil || n != len(data) {
-						remote.Close()
-						panic(fmt.Errorf("failed to write connection header: %w", err))
-					}
-				}
-
-				local, err := net.Dial("unix", nodeBindAddress)
-				if err != nil {
-					remote.Close()
-					panic(fmt.Errorf("failed to connect to bind address %q: %w", nodeBindAddress, err))
-				}
-
-				go proxy(app.ctx, remote, local, nil)
-			}
-		}()
+		app.proxyCh = make(chan struct{})
+		go app.proxyExternal(o.Conn.acceptCh)
 	}
 
 	go app.run(ctx, o, joinFileExists)
@@ -431,6 +406,8 @@ func (a *App) Close() error {
 
 	if a.listener != nil {
 		a.listener.Close()
+	}
+	if a.proxyCh != nil {
 		<-a.proxyCh
 	}
 	if err := a.node.Close(); err != nil {
@@ -533,7 +510,7 @@ func (a *App) proxy() {
 		}
 		address := client.RemoteAddr()
 		a.debug("new connection from %s", address)
-		server, err := net.Dial("unix", a.nodeBindAddress)
+		server, err := a.dialLocal(ctx)
 		if err != nil {
 			a.error("dial local node: %v", err)
 			client.Close()
