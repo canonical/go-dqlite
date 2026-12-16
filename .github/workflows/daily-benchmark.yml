@@ -22,8 +22,6 @@ jobs:
         sudo apt install -y libsqlite3-dev libuv1-dev liblz4-dev libraft-dev libdqlite-dev
 
     - name: Build & Benchmark
-      env:
-        GO_DQLITE_MULTITHREAD: 1
       run: |
         go get -t -tags libsqlite3 ./...
         go install -tags libsqlite3 github.com/canonical/go-dqlite/v3/cmd/dqlite-benchmark
