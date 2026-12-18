@@ -1,6 +1,11 @@
 package driver
 
-import "testing"
+import (
+	"testing"
+	"time"
+
+	"github.com/canonical/go-dqlite/v3/metrics"
+)
 
 func TestTrimSQLSeparatorsCorpus(t *testing.T) {
 	tests := []struct {
@@ -106,9 +111,11 @@ func TestStmtCacheExactAndCompoundMatches(t *testing.T) {
 		bytes int
 	}{
 		{name: "exact", query: "SELECT 1", want: selectOne, bytes: len("SELECT 1")},
+		{name: "trailing separators", query: "SELECT 1; /* done */\n", want: selectOne, bytes: len("SELECT 1; /* done */\n")},
 		{name: "unsafe token prefix", query: "SELECT 10", want: nil},
 		{name: "unterminated cached statement is not a compound prefix", query: "SELECT 1; SELECT 2", want: nil},
 		{name: "terminated compound prefix", query: "BEGIN; INSERT INTO t VALUES (1)", want: begin, bytes: len("BEGIN;")},
+		{name: "compound prefix with comments", query: "BEGIN; /* next */ INSERT INTO t VALUES (1)", want: begin, bytes: len("BEGIN;")},
 		{name: "text is not normalized", query: " BEGIN;", want: nil},
 	}
 
@@ -119,6 +126,78 @@ func TestStmtCacheExactAndCompoundMatches(t *testing.T) {
 				t.Fatalf("get(%q) = (%p, %d), want (%p, %d)", test.query, got, n, test.want, test.bytes)
 			}
 		})
+	}
+}
+
+func TestStmtCacheExactHitUpdatesLRUAndMetrics(t *testing.T) {
+	recorder := &cacheTestRecorder{}
+	cache := newStmtCache(2, recorder)
+	first := &stmtRef{stmt: &Stmt{}}
+	second := &stmtRef{stmt: &Stmt{}}
+	third := &stmtRef{stmt: &Stmt{}}
+
+	for _, entry := range []struct {
+		query string
+		ref   *stmtRef
+	}{
+		{query: "SELECT 1", ref: first},
+		{query: "SELECT 2", ref: second},
+	} {
+		if _, err := cache.put(entry.query, false, entry.ref); err != nil {
+			t.Fatal(err)
+		}
+	}
+	second.retain() // Keep the fake statement alive when it is evicted.
+	if got, n := cache.get("SELECT 1"); got != first || n != len("SELECT 1") {
+		t.Fatalf("exact get = (%p, %d), want (%p, %d)", got, n, first, len("SELECT 1"))
+	}
+	if first.refs != 1 {
+		t.Fatalf("lookup changed reference count to %d, want 1", first.refs)
+	}
+	if _, err := cache.put("SELECT 3", false, third); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := cache.get("SELECT 2"); got != nil {
+		t.Fatal("least recently used statement was not evicted")
+	}
+	if got, _ := cache.get("SELECT 1"); got != first {
+		t.Fatal("exact hit did not retain the most recently used statement")
+	}
+	if recorder.hits != 2 || recorder.misses != 1 {
+		t.Fatalf("cache metrics = (%d hits, %d misses), want (2, 1)", recorder.hits, recorder.misses)
+	}
+}
+
+func TestStmtCacheExactHitPreferredToTrailingSeparatorPrefix(t *testing.T) {
+	cache := newStmtCache(2, nil)
+	prefix := &stmtRef{stmt: &Stmt{}}
+	exact := &stmtRef{stmt: &Stmt{}}
+	query := "SELECT 1 -- comment\n"
+	if _, err := cache.put("SELECT 1 -- comment", false, prefix); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cache.put(query, false, exact); err != nil {
+		t.Fatal(err)
+	}
+	if got, n := cache.get(query); got != exact || n != len(query) {
+		t.Fatalf("get = (%p, %d), want exact (%p, %d)", got, n, exact, len(query))
+	}
+}
+
+type cacheTestRecorder struct {
+	hits   int
+	misses int
+}
+
+func (*cacheTestRecorder) ObserveCommand(metrics.Command, metrics.CommandResult, time.Duration, string) {
+}
+
+func (r *cacheTestRecorder) ObserveCache(result metrics.CacheResult) {
+	switch result {
+	case metrics.CacheHit:
+		r.hits++
+	case metrics.CacheMiss:
+		r.misses++
 	}
 }
 

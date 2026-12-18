@@ -85,6 +85,14 @@ func newStmtCache(capacity int, recorder metrics.Recorder) stmtCache {
 // first part of a query with a non-empty tail. Looking at the final byte is not
 // sufficient because a semicolon there might be inside a SQL comment.
 func (c *lruStmtCache) get(query string) (*stmtRef, int) {
+	// An exact match is already the longest possible match. Avoid scanning
+	// every cached statement on the common single-statement execution path.
+	if elem, ok := c.entries[query]; ok {
+		c.lru.MoveToFront(elem)
+		metrics.ObserveCache(c.metrics, metrics.CacheHit)
+		return elem.Value.(*cacheEntry).ref, len(query)
+	}
+
 	var match *list.Element
 	matchLen := 0
 	for _, elem := range c.entries {
