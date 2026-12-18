@@ -338,6 +338,11 @@ func (s *Node) DescribeLastEntry() (uint64, uint64, error) {
 	return uint64(index), uint64(term), nil
 }
 
+// CNode returns the underlying C dqlite_node pointer.
+func (s *Node) CNode() unsafe.Pointer {
+	return unsafe.Pointer(s.node)
+}
+
 // GenerateID generates a unique ID for a server.
 func GenerateID(address string) uint64 {
 	caddress := C.CString(address)
@@ -405,6 +410,3 @@ var connectLock = sync.Mutex{}
 
 // ErrNodeStopped is returned by Node.Handle() is the server was stopped.
 var ErrNodeStopped = fmt.Errorf("server was stopped")
-
-// To compare bool values.
-var cfalse C.bool

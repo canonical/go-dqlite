@@ -454,6 +454,11 @@ func (a *App) Driver() string {
 	return a.driverName
 }
 
+// Node returns the underlying dqlite node.
+func (a *App) Node() *dqlite.Node {
+	return a.node
+}
+
 // Ready can be used to wait for a node to complete some initial tasks that are
 // initiated at startup. For example a brand new node will attempt to join the
 // cluster, a restarted node will check if it should assume some particular

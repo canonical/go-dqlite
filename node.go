@@ -3,6 +3,7 @@ package dqlite
 import (
 	"context"
 	"time"
+	"unsafe"
 
 	"github.com/canonical/go-dqlite/v3/client"
 	"github.com/canonical/go-dqlite/v3/internal/bindings"
@@ -209,9 +210,20 @@ func New(id uint64, address string, dir string, options ...Option) (*Node, error
 	return s, nil
 }
 
+// ID returns the dqlite ID of this node.
+func (s *Node) ID() uint64 {
+	return s.id
+}
+
 // BindAddress returns the network address the node is listening to.
 func (s *Node) BindAddress() string {
 	return s.server.GetBindAddress()
+}
+
+// CNode returns the underlying C dqlite_node pointer.
+// It is intended for internal use by other packages in this module.
+func (s *Node) CNode() unsafe.Pointer {
+	return s.server.CNode()
 }
 
 // Start serving requests.
