@@ -5,7 +5,7 @@ go 1.26.8
 require (
 	github.com/Rican7/retry v0.3.1
 	github.com/google/renameio v1.0.1
-	github.com/mattn/go-sqlite3 v1.14.53
+	github.com/mattn/go-sqlite3 v1.14.55
 	github.com/peterh/liner v1.2.3
 	github.com/pkg/errors v0.9.1
 	github.com/spf13/cobra v1.10.2
